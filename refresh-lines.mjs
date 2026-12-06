@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {readFile} from 'node:fs/promises';
 import {createBoardWriter,MAX_BOARD_BATCH_BYTES,MAX_BOARD_BATCH_ITEMS,nflTeams} from './feed-http.mjs';
 import {consultarLineas} from './vendor/niftl-odds/lineas-jornada.mjs';
 import {propBoardOffers} from './vendor/niftl-odds/market-lines.mjs';
@@ -62,11 +63,37 @@ export async function upcomingFixtures(now,{transport=fetch}={}) {
 }
 
 export function checkedBoard(game,board,now) {
-  const offers=propBoardOffers(board,game,now);
+  return boardFromOffers(game,propBoardOffers(board,game,now));
+}
+
+function boardFromOffers(game,offers) {
   if (!offers.length) return null;
   const recent=offers.reduce((latest,offer)=>Date.parse(offer.asOf)>Date.parse(latest.asOf)?offer:latest);
   const {url,asOf,source,timeLabel}=recent;
   return {gameId:String(game.id),kickoff:game.kickoff,url,asOf,source,...(timeLabel?{timeLabel}:{}),offers};
+}
+
+export async function readSnapshot(game) {
+  if (!canonicalId.test(String(game?.id??''))) return null;
+  try {
+    const content=await readFile(new URL(`./snapshots/lineas/${game.id}.json`,import.meta.url),'utf8');
+    return JSON.parse(content)?.board??null;
+  } catch {
+    return null;
+  }
+}
+
+export function preferredBoard(game,direct,snapshot,now) {
+  const providers=new Map();
+  for (const [channel,board] of [['direct',direct],['snapshot',snapshot]]) {
+    for (const offer of propBoardOffers(board,game,now)) {
+      const latest=providers.get(offer.source),cut=Date.parse(offer.asOf);
+      if (!latest||cut>latest.cut) providers.set(offer.source,{channel,cut,offers:[offer]});
+      else if (cut===latest.cut&&channel===latest.channel) latest.offers.push(offer);
+    }
+  }
+  const selected=[...providers.values()].sort((a,b)=>b.cut-a.cut).flatMap(({channel,offers})=>offers.map(offer=>({channel,offer}))).slice(0,400);
+  return {board:boardFromOffers(game,selected.map(row=>row.offer)),snapshotOffers:selected.filter(row=>row.channel==='snapshot').length};
 }
 
 const payloadBytes=boards=>Buffer.byteLength(JSON.stringify({boards}));
@@ -101,18 +128,23 @@ function publicTransport(transport) {
   return {request,results};
 }
 
-export async function refreshLines({transport=fetch,clock=Date.now,write=createBoardWriter(),dryRun=false,discover=upcomingFixtures,collect=consultarLineas}={}) {
+export async function refreshLines({transport=fetch,clock=Date.now,write=createBoardWriter(),dryRun=false,
+  discover=upcomingFixtures,collect=consultarLineas,saved=readSnapshot}={}) {
   const started=clock();
   const timing=publicTransport(transport);
   const window=await discover(started,{transport:timing.request});
   if (!window.reviews) return {ok:false,reason:'calendar',publicHttp:timing.results};
   const {games}=window,boards=[];
+  let snapshotBoards=0,snapshotOffers=0;
   for (let offset=0;offset<games.length;offset+=4) {
     const batch=games.slice(offset,offset+4);
-    const results=await Promise.allSettled(batch.map(game=>collect(game,clock(),{transport:timing.request,clock})));
-    for (const [index,result] of results.entries()) {
-      const board=result.status==='fulfilled'?checkedBoard(batch[index],result.value,clock()):null;
-      if (board) boards.push(board);
+    const results=await Promise.all(batch.map(async game=>{
+      const [direct,snapshot]=await Promise.allSettled([collect(game,clock(),{transport:timing.request,clock}),saved(game)]);
+      return preferredBoard(game,direct.value,snapshot.value,clock());
+    }));
+    for (const result of results) {
+      if (result.board) boards.push(result.board);
+      if (result.snapshotOffers) {snapshotBoards++;snapshotOffers+=result.snapshotOffers;}
     }
   }
   const offersBySource={};
@@ -120,7 +152,7 @@ export async function refreshLines({transport=fetch,clock=Date.now,write=createB
   const offerCount=Object.values(offersBySource).reduce((sum,count)=>sum+count,0);
   const batches=boardBatches(boards);
   const uploads=[];
-  const counts={games:games.length,boards:boards.length,offers:offerCount,offersBySource,publicHttp:timing.results,
+  const counts={games:games.length,boards:boards.length,offers:offerCount,offersBySource,snapshotBoards,snapshotOffers,publicHttp:timing.results,
     calendar:{reviewed:window.reviews,requested:window.requested},uploads};
   if (!boards.length||dryRun) {
     return {ok:true,...counts,reason:dryRun?'dry-run':!games.length?'no-games':'no-offers',
@@ -145,6 +177,7 @@ function report(result) {
   if (result.calendar) console.log(`Cartelera pública ESPN: ${result.calendar.reviewed}/${result.calendar.requested} días, ${result.games} partidos confirmados en las próximas 48 h.`);
   console.log('HTTP de fuentes públicas: '+JSON.stringify(result.publicHttp));
   if (result.boards!==undefined) console.log(`Tableros admitidos: ${result.boards}. Ofertas: ${result.offers}. Por fuente: ${JSON.stringify(result.offersBySource)}.`);
+  if (result.snapshotOffers) console.log(`Respaldo vigente: ${result.snapshotOffers} ofertas en ${result.snapshotBoards} tableros. Se conservaron los cortes de cada fuente.`);
   for (const item of result.uploads||[]) {
     const totals=Object.entries({aceptados:item.accepted,guardados:item.stored,sin_cambios:item.ignored,
       inválidos:item.invalid,reintentos:item.retry,rechazados:item.rejected,encolados:item.queued})

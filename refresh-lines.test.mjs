@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {MAX_BOARD_BATCH_BYTES,MAX_BOARD_BATCH_ITEMS} from './feed-http.mjs';
-import {boardBatches,checkedBoard,refreshLines,upcomingFixtures} from './refresh-lines.mjs';
+import {boardBatches,checkedBoard,preferredBoard,readSnapshot,refreshLines,upcomingFixtures} from './refresh-lines.mjs';
 import {consultarLineas} from './vendor/niftl-odds/lineas-jornada.mjs';
 import {espnPropUrl,oddsLivePropUrl} from './vendor/niftl-odds/market-source.mjs';
 
@@ -83,6 +83,48 @@ test('lotes separados por cantidad y por bytes UTF-8, no por caracteres',()=>{
   assert.throws(()=>boardBatches([{p:large+large}]),/500 KB/);
 });
 
+test('prefiere el corte vigente más reciente por fuente, sin mezclar su contenido con versiones anteriores',()=>{
+  const game=fixture(),site=boardFor(game),direct=boardFor(game);
+  const {offers:[original]}=site;
+  const oddsLive={...original,player:'Jugador de otro mercado',url:oddsLivePropUrl(game),source:'OddsLive',timeLabel:'publicado',
+    asOf:'2026-12-06T01:35:00.000Z',over:{book:'FanDuel',odds:110}};
+  site.offers.push(oddsLive);
+  direct.offers[0].over.odds=107;
+  let result=preferredBoard(game,direct,site,now);
+  assert.equal(result.snapshotOffers,1);
+  assert.deepEqual(result.board.offers,[direct.offers[0],oddsLive]);
+  direct.asOf=direct.offers[0].asOf='2026-12-06T01:15:00.000Z';
+  result=preferredBoard(game,direct,site,now);
+  assert.equal(result.snapshotOffers,2);
+  assert.equal(result.board.asOf,asOf);
+  assert.deepEqual(result.board.offers,site.offers);
+  assert.deepEqual(preferredBoard(game,null,site,Date.parse('2026-12-06T14:00:00Z')),{board:null,snapshotOffers:0});
+});
+
+test('la captura reciente caduca a los 45 minutos antes de un kickoff próximo',()=>{
+  const game=fixture(),board=boardFor(game),check=Date.parse('2026-12-06T17:30:00Z');
+  board.asOf=board.offers[0].asOf='2026-12-06T16:45:00.000Z';
+  assert.equal(preferredBoard(game,null,board,check).snapshotOffers,1);
+  assert.equal(preferredBoard(game,null,board,check+1).board,null);
+  assert.equal(preferredBoard(game,null,board,Date.parse(game.kickoff)).board,null);
+});
+
+test('envía un corte versionado sin alterar su hora cuando el runner recibe 202, 403 y 429',async()=>{
+  const game=fixture(),snapshot=await readSnapshot(game),time=Date.parse('2026-12-06T02:45:00Z');
+  assert(snapshot?.offers.length>10);
+  const sent=[];
+  const statuses={'www.espn.com':202,'www.oddslive.bet':403,'www.probettorsacademy.com':429};
+  const result=await refreshLines({clock:()=>time,discover:async()=>({games:[game],reviews:1,requested:1}),
+    transport:async url=>new Response(null,{status:statuses[new URL(url).hostname]}),
+    write:async boards=>{sent.push(boards);return {ok:true,status:202,accepted:1,stored:1};}});
+  assert.equal(result.ok,true);
+  assert.equal(result.snapshotBoards,1);
+  assert.equal(result.snapshotOffers,result.offers);
+  assert.equal(sent[0][0].asOf,snapshot.asOf);
+  assert.deepEqual(new Set(sent[0][0].offers.map(offer=>offer.asOf)),new Set(snapshot.offers.map(offer=>offer.asOf)));
+  assert.equal(result.uploads[0].status,202);
+});
+
 test('no hace un POST sin oferta o en simulación y sigue con los lotes restantes tras un fallo de red',async()=>{
   const games=Array.from({length:5},(_,i)=>fixture(String(401873095+i)));
   const discover=async()=>({games,reviews:3,requested:3});
@@ -93,13 +135,14 @@ test('no hace un POST sin oferta o en simulación y sigue con los lotes restante
     return {ok:true,status:202,stored:batch.length};
   };
   const clock=()=>now;
-  const none=await refreshLines({discover,write,clock,collect:async()=>null});
+  const saved=async()=>null;
+  const none=await refreshLines({discover,write,clock,saved,collect:async()=>null});
   assert.equal(none.reason,'no-offers');
-  const local=await refreshLines({discover,write,clock,collect:async game=>boardFor(game),dryRun:true});
+  const local=await refreshLines({discover,write,clock,saved,collect:async game=>boardFor(game),dryRun:true});
   assert.equal(local.reason,'dry-run');
   assert.equal(local.boards,5);
   assert.deepEqual(calls,[]);
-  const sent=await refreshLines({discover,write,clock,collect:async game=>boardFor(game)});
+  const sent=await refreshLines({discover,write,clock,saved,collect:async game=>boardFor(game)});
   assert.deepEqual(calls,[games.slice(0,4).map(game=>game.id),[games[4].id]]);
   assert.deepEqual(sent.uploads.map(item=>[item.ok,item.status]),[[false,null],[true,202]]);
   assert.equal(sent.reason,'publish-failed');
