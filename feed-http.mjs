@@ -3,6 +3,8 @@ const AUDIENCE = 'niftl-feed-refresh';
 const FEEDS = new Set(['cartelera', 'disponibilidad', 'reportes', 'resultados', 'noticias', 'profundidad']);
 export const nflTeams='ARI ATL BAL BUF CAR CHI CIN CLE DAL DEN DET GB HOU IND JAX KC LAC LAR LV MIA MIN NE NO NYG NYJ PHI PIT SEA SF TB TEN WAS'.split(' ');
 const REFRESH_MARGIN = 30_000;
+export const MAX_BOARD_BATCH_BYTES = 500_000;
+export const MAX_BOARD_BATCH_ITEMS = 4;
 
 function expiry(value) {
   if (typeof value !== 'string' || value.length > 16_000 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return 0;
@@ -34,7 +36,7 @@ async function get(transport, url, bearer, timeout, noCache = false) {
   });
 }
 
-export function createFeedReader({env = process.env, transport = fetch, clock = Date.now} = {}) {
+function createSiteRequest({env = process.env, transport = fetch, clock = Date.now} = {}) {
   let cached, pending;
 
   async function issue() {
@@ -72,6 +74,24 @@ export function createFeedReader({env = process.env, transport = fetch, clock = 
     return pending;
   }
 
+  return async function requestSite(url, {timeout, noCache, body} = {}) {
+    function send(credential) {
+      if (body === undefined) return get(transport, url, credential, timeout, noCache);
+      return transport(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout), body,
+        headers: {Accept: 'application/json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential},
+      });
+    }
+    const credential = await bearer();
+    const response = await send(credential);
+    if (response.status !== 401 && response.status !== 403) return response;
+    await response.body?.cancel();
+    return send(await bearer(credential));
+  };
+}
+
+export function createFeedReader(options) {
+  const requestSite = createSiteRequest(options);
   return async function readFeed(name, {timeout = 6_000, noCache = false, team} = {}) {
     if (!FEEDS.has(name)) throw new Error('Fuente de Niftl desconocida.');
     const url = new URL('/api/' + name, SITE);
@@ -79,16 +99,34 @@ export function createFeedReader({env = process.env, transport = fetch, clock = 
       if (!nflTeams.includes(team)) throw new Error('Club de Niftl desconocido.');
       url.searchParams.set('team',team);
     }
-    const credential = await bearer();
-    let response = await get(transport, url, credential, timeout, noCache);
-    if (response.status === 401 || response.status === 403) {
-      await response.body?.cancel();
-      response = await get(transport, url, await bearer(credential), timeout, noCache);
-    }
+    const response = await requestSite(url, {timeout, noCache});
     if (response.status !== 200) {
       await response.body?.cancel();
       return {status: response.status, body: null};
     }
     return {status: response.status, body: await json(response, 6_000_000)};
+  };
+}
+
+export function createBoardWriter(options) {
+  const requestSite = createSiteRequest(options);
+  const url = new URL('/api/interno/lineas', SITE);
+  return async function writeBoards(boards, {timeout = 12_000} = {}) {
+    if (!Array.isArray(boards) || !boards.length || boards.length > MAX_BOARD_BATCH_ITEMS) {
+      throw new RangeError('El lote debe contener de uno a cuatro tableros.');
+    }
+    const body = JSON.stringify({boards});
+    if (Buffer.byteLength(body) > MAX_BOARD_BATCH_BYTES) throw new RangeError('El lote supera 500 KB.');
+    const response = await requestSite(url, {timeout, body});
+    const hasReply = response.ok && response.headers.get('content-type')?.includes('application/json');
+    let reply;
+    if (hasReply) {
+      try { reply = await json(response, 50_000); } catch { /* El estado HTTP sigue siendo comprobable. */ }
+    } else {
+      await response.body?.cancel();
+    }
+    const counts = Object.fromEntries(['accepted','stored','ignored','invalid','retry','queued','rejected'].flatMap(key =>
+      Number.isSafeInteger(reply?.[key]) && reply[key] >= 0 ? [[key, reply[key]]] : []));
+    return {status: response.status, ok: response.ok, ...counts};
   };
 }

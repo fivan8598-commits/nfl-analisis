@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createFeedReader} from './feed-http.mjs';
+import {createBoardWriter,createFeedReader} from './feed-http.mjs';
 
 const oidcUrl = 'https://mock.actions.githubusercontent.com/token?api-version=2.0&other=kept';
 const site = 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site';
@@ -77,4 +77,36 @@ test('exige HTTPS y un token usable sin devolver secretos en el error', async ()
   }});
   await assert.rejects(issue('noticias'), {message: 'GitHub no entregó una credencial OIDC válida.'});
   assert.equal(requests, 1);
+});
+
+test('envía el JSON de líneas al endpoint autorizado y solo devuelve estado y contadores', async () => {
+  const boards=[{gameId:'401873095',offers:[{player:'Jugador de prueba',displayLine:22,format:'min',line:21.5}]}];
+  let issued=0,posts=0;
+  const write=createBoardWriter({env,clock:()=>now,transport:async(url,options)=>{
+    assert.equal(options.redirect,'error');
+    if (url.hostname==='mock.actions.githubusercontent.com') {
+      assert.equal(url.searchParams.get('audience'),'niftl-feed-refresh');
+      assert.equal(options.method,'GET');
+      assert.equal(options.headers.Authorization,'Bearer '+requestToken);
+      return Response.json({value:jwt('board'+ ++issued)});
+    }
+    assert.equal(url.href,site+'/api/interno/lineas');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['Content-Type'],'application/json');
+    assert.equal(options.headers.Authorization,'Bearer '+jwt('board'+ ++posts));
+    assert.equal(options.body,JSON.stringify({boards}));
+    return posts===1?new Response(null,{status:403}):
+      Response.json({stored:1,rejected:0,debug:'Este dato ajeno no se expone.'},{status:202});
+  }});
+  assert.deepEqual(await write(boards),{status:202,ok:true,stored:1,rejected:0});
+  assert.deepEqual([issued,posts],[2,2]);
+});
+
+test('bloquea lotes inválidos antes de pedir identidad a GitHub',async()=>{
+  let requests=0;
+  const write=createBoardWriter({env,transport:async()=>{requests++;}});
+  await assert.rejects(write([]), /cuatro tableros/);
+  await assert.rejects(write(Array.from({length:5},()=>({}))), /cuatro tableros/);
+  await assert.rejects(write([{texto:'á'.repeat(250_000)}]), /500 KB/);
+  assert.equal(requests,0);
 });

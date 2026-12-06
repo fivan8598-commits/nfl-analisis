@@ -23,3 +23,17 @@ jobs:
           persist-credentials: false
       - name: Consultar y verificar el corte público
         run: node refresh-news.mjs
+
+  lineas:
+    name: Preparar líneas públicas de Niftl
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Consultar mercados y entregar tableros verificados
+        run: node refresh-lines.mjs

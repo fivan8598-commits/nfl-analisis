@@ -12,6 +12,8 @@ El mes con más disparos durante la temporada de referencia es enero de 2027, co
 
 Las tareas de actualización y noticias consultan el sitio con una credencial temporal de GitHub Actions para la audiencia `niftl-feed-refresh`. Cada tarea requiere acceso de lectura al repositorio y emisión de identidad OIDC. Cada revisión incorpora las actas y los partes que la fuente ya publicó. Los resultados confirmados se conservan si ESPN o la NFL presentan demora.
 
+El flujo **Actualizar noticias de Niftl** ejecuta el productor de líneas en un job independiente, cada cinco minutos y también con **Run workflow**. El productor confirma la cartelera ESPN de las próximas 48 horas y consulta las tablas públicas de ESPN, OddsLive y PBA. Conserva la fuente, la hora y el formato de cada oferta comprobada. Entrega tableros al sitio en lotes de hasta cuatro y 500 KB con la identidad temporal ya configurada. Cuando faltan ofertas verificables se conserva el último corte disponible. Los rechazos se registran con el estado HTTP, el número de tableros y el tamaño del lote.
+
 ## Ejecución
 
 Coloca estos archivos en la rama predeterminada del repositorio. En **Actions**, selecciona **Actualizar Niftl** y **Run workflow** para verificar el primer registro. Las ejecuciones programadas usan la misma rama.
@@ -19,3 +21,5 @@ Coloca estos archivos en la rama predeterminada del repositorio. En **Actions**,
 ```sh
 node --test
 ```
+
+Para comprobar la rueda de fuentes públicas desde otra red, ejecuta `node refresh-lines.mjs --dry-run`. Muestra el número de partidos, tableros y ofertas por fuente sin publicar ni pedir una credencial de GitHub Actions.
