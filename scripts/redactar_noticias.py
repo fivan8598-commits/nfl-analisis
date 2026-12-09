@@ -852,7 +852,31 @@ def extract_facts(http, args, draft_request):
     data['cantidad_orientativa'] = min(26, max(3, math.ceil(draft_request['palabras_objetivo'] / 13)))
     limit = min(1400, max(220, data['cantidad_orientativa'] * 54))
     response = model_json(http, args, 'Extracción de hechos', EXTRACT_FACTS, data, limit, schema=FACT_SCHEMA)
-    facts = response.get('fichas')
+
+    facts = clean_facts(response.get('fichas'))
+    source_grams = set(ngrams(normalized_words(data['texto_en_espanol']), 8))
+    def contains_literal(fact):
+        return any(gram in source_grams for gram in ngrams(normalized_words(' '.join(fact.values())), 8))
+
+    affected = [index for index, fact in enumerate(facts) if contains_literal(fact)]
+    if affected:
+        request = {'fichas': [facts[index] for index in affected]}
+        refine = (
+            'Reformula sólo estas fichas telegráficas en español. Cada ficha repite palabras del artículo. '
+            'Cambia la estructura de sus campos y exprésalos en fragmentos propios. Conserva nombres, cifras, '
+            'la atribución y si el hecho ocurrió o estaba previsto. Mantén cantidad, orden y campos. Sólo JSON.'
+        )
+        amended = model_json(http, args, 'Reformulación de fichas', refine, request,
+                             min(1400, max(180, len(affected) * 62)), schema=FACT_SCHEMA)
+        replacements = clean_facts(amended.get('fichas'))
+        if len(replacements) != len(affected) or any(contains_literal(fact) for fact in replacements):
+            raise InvalidDraft('Las fichas todavía contienen pasajes literales de la fuente.')
+        for index, replacement in zip(affected, replacements):
+            facts[index] = replacement
+    return facts
+
+
+def clean_facts(facts):
     if not isinstance(facts, list) or not 1 <= len(facts) <= 30:
         raise InvalidDraft('La extracción no devolvió fichas de hechos verificables.')
     cleaned = []

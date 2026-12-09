@@ -66,6 +66,21 @@ class EditorialTest(unittest.TestCase):
                                       len(TRANSLATED[0].split()), 1, 1, None)
         self.assertEqual(model.call_count, 1)
 
+    def test_facts_that_reproduce_the_source_are_reformulated_before_drafting(self):
+        text = TRANSLATED[0]
+        raw = {'sujeto': 'El entrenador explicó el miércoles', 'hecho': 'que el receptor se perdería',
+               'contexto': 'el siguiente partido debido a una lesión en el tobillo'}
+        distilled = {'sujeto': 'Receptor', 'hecho': 'Ausencia por lesión de tobillo',
+                     'contexto': 'Anuncio del entrenador el miércoles'}
+        request = {'texto_en_espanol': text, 'titular_de_referencia': TITLE_ES, 'palabras_objetivo': 30}
+        with patch.object(editorial, 'model_json', side_effect=[{'fichas': [raw]}, {'fichas': [distilled]}]) as model:
+            self.assertEqual(editorial.extract_facts(None, ARGS, request), [distilled])
+        self.assertEqual(model.call_args.args[2], 'Reformulación de fichas')
+        self.assertNotIn('texto_en_espanol', model.call_args.args[4])
+        with patch.object(editorial, 'model_json', return_value={'fichas': [raw]}):
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'pasajes literales'):
+                editorial.extract_facts(None, ARGS, request)
+
     def test_language_queues_take_distinct_sources_and_leave_other_sites_unchanged(self):
         english = {'url': 'https://www.espn.com/nfl/story/_/id/12345678/one', 'title': TITLE}
         spanish = {'url': 'https://espndeportes.espn.com/futbol-americano/nfl/nota/_/id/12345679/uno', 'title': TITLE_ES}
