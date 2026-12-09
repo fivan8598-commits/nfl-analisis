@@ -1,3 +1,21 @@
+
+.github/
+README.md
+feed-http.mjs
+feed-http.test.mjs
+refresh-lines.mjs
+refresh-lines.test.mjs
+refresh-minute.mjs
+refresh-minute.test.mjs
+refresh-news.mjs
+refresh-news.test.mjs
+refresh.mjs
+refresh.test.mjs
+scripts/
+snapshots/
+vendor/
+verify-picks.mjs
+verify-picks.test.mjs
 #!/usr/bin/env python3
 """Traduce y resume las noticias pendientes de Niftl con un modelo local."""
 import argparse
@@ -1131,7 +1149,8 @@ def fact_schema(minimum, maximum):
     return {'type': 'object', 'required': ['fichas'], 'additionalProperties': False,
             'properties': {'fichas': {'type': 'array', 'minItems': minimum, 'maxItems': maximum,
                            'items': {'type': 'object', 'required': list(FACT_FIELDS), 'additionalProperties': False,
-                                     'properties': {field: {'type': 'string'} for field in FACT_FIELDS}}}}}
+                                     'properties': {field: {'type': 'string', 'maxLength': 140}
+                                                    for field in FACT_FIELDS}}}}}
 
 
 def extract_facts(http, args, draft_request, original=None):
@@ -1148,10 +1167,10 @@ def extract_facts(http, args, draft_request, original=None):
         # telegraphic set; the same source, numeral and originality checks still apply.
         if isinstance(error, RequestFailure) and error.status is not None and error.status not in RETRYABLE:
             raise
-        retry_maximum = min(maximum, 8)
+        retry_maximum = min(maximum, 5)
         retry_data = {**data, 'cantidad_maxima': retry_maximum}
         response = model_json(http, args, 'Extracción de hechos (reintento)', EXTRACT_FACTS, retry_data,
-                              retry_maximum * 76 + 80, schema=fact_schema(1, retry_maximum))
+                              retry_maximum * 110 + 100, schema=fact_schema(1, retry_maximum))
 
     facts = clean_facts(response.get('fichas'))
     source_grams = {gram for source in (data['texto_en_espanol'], original or '')

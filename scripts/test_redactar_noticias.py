@@ -183,9 +183,10 @@ class EditorialTest(unittest.TestCase):
         first, retry = model.call_args_list
         self.assertEqual(first.args[4]['cantidad_maxima'], 15)
         self.assertEqual(first.kwargs['schema']['properties']['fichas']['maxItems'], 15)
+        self.assertEqual(first.kwargs['schema']['properties']['fichas']['items']['properties']['hecho']['maxLength'], 140)
         self.assertEqual(retry.args[2], 'Extracción de hechos (reintento)')
-        self.assertEqual(retry.args[4]['cantidad_maxima'], 8)
-        self.assertEqual(retry.kwargs['schema']['properties']['fichas']['maxItems'], 8)
+        self.assertEqual(retry.args[4]['cantidad_maxima'], 5)
+        self.assertEqual(retry.kwargs['schema']['properties']['fichas']['maxItems'], 5)
         self.assertLess(retry.args[5], first.args[5])
 
     def test_short_fact_based_draft_gets_targeted_nonliteral_expansion_and_review(self):
