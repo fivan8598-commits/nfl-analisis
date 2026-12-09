@@ -48,3 +48,21 @@ node --test
 ```
 
 Para comprobar la rueda de fuentes públicas desde otra red, ejecuta `node refresh-lines.mjs --dry-run`. Muestra el número de partidos, tableros y ofertas por fuente sin publicar ni pedir una credencial de GitHub Actions.
+
+## Evaluación histórica de yardas
+
+En el corte del 9 de diciembre de 2026 se compararon dos proyecciones sencillas en 8,324 casos de temporada regular. Ambas usaron las mismas cinco actuaciones anteriores del jugador. La tabla muestra el error absoluto medio en yardas. Un valor menor indica una proyección más cercana al resultado.
+
+| Mercado | Casos | Mediana de cinco | Media de cinco |
+| --- | ---: | ---: | ---: |
+| Pase | 1,092 | 67.63 | 66.34 |
+| Acarreo | 2,024 | 26.34 | 25.99 |
+| Recepción | 5,208 | 24.94 | 24.68 |
+
+El periodo evaluado abarca del 12 de octubre de 2023 al 7 de diciembre de 2026. Estos errores miden yardas. El rendimiento de los picks con momio se evalúa por separado a partir de las selecciones archivadas antes del partido. El desglose por temporada incluye los casos en que la mediana tuvo menor error. [Resultados y huellas de los datos](snapshots/evaluacion-base-historica-2026-12-09.json)
+
+Para repetir la evaluación, pasa el directorio `public/data` de la versión de NIFTL que quieras medir.
+
+```sh
+node scripts/evaluar-base-historica.mjs /ruta/a/niftl/public/data
+```
