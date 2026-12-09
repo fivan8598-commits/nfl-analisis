@@ -1138,8 +1138,18 @@ def extract_facts(http, args, draft_request, original=None):
     data = {key: draft_request[key] for key in ('titular_de_referencia', 'texto_en_espanol', 'publicado_en') if key in draft_request}
     maximum = min(15, max(3, math.ceil(draft_request['palabras_objetivo'] / 20)))
     data['cantidad_maxima'] = maximum
-    response = model_json(http, args, 'Extracción de hechos', EXTRACT_FACTS, data,
-                          maximum * 76 + 80, schema=fact_schema(1, maximum))
+    schema = fact_schema(1, maximum)
+    try:
+        response = model_json(http, args, 'Extracción de hechos', EXTRACT_FACTS, data,
+                              maximum * 76 + 80, schema=schema)
+    except RequestFailure as error:
+        # llama.cpp can finish loading but miss the first request deadline. Translation
+        # already retries a single block; give fact extraction the same bounded recovery
+        # without relaxing any of the validation or publication checks below.
+        if error.status is not None and error.status not in RETRYABLE:
+            raise
+        response = model_json(http, args, 'Extracción de hechos (reintento)', EXTRACT_FACTS, data,
+                              maximum * 76 + 80, schema=schema)
 
     facts = clean_facts(response.get('fichas'))
     source_grams = {gram for source in (data['texto_en_espanol'], original or '')

@@ -156,6 +156,23 @@ class EditorialTest(unittest.TestCase):
         with self.assertRaisesRegex(editorial.InvalidDraft, 'Extracción de hechos.*cerrar el JSON'):
             editorial.extract_facts(http, args, request)
 
+    def test_fact_extraction_retries_one_transient_failure_without_relaxing_validation(self):
+        fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión',
+                'contexto': 'Comunicado del entrenador'}
+        request = {'texto_en_espanol': TRANSLATED[0], 'palabras_objetivo': 30}
+        transient = editorial.RequestFailure('Extracción de hechos', 'servicio inaccesible o tiempo agotado')
+        with patch.object(editorial, 'model_json', side_effect=[transient, {'fichas': [fact]}]) as model:
+            self.assertEqual(editorial.extract_facts(None, ARGS, request), [fact])
+        self.assertEqual([call.args[2] for call in model.call_args_list],
+                         ['Extracción de hechos', 'Extracción de hechos (reintento)'])
+        self.assertEqual(model.call_args_list[0].kwargs['schema'], model.call_args_list[1].kwargs['schema'])
+
+        permanent = editorial.RequestFailure('Extracción de hechos', 'HTTP 400', 400)
+        with patch.object(editorial, 'model_json', side_effect=permanent) as model:
+            with self.assertRaises(editorial.RequestFailure):
+                editorial.extract_facts(None, ARGS, request)
+        self.assertEqual(model.call_count, 1)
+
     def test_short_fact_based_draft_gets_targeted_nonliteral_expansion_and_review(self):
         fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión', 'contexto': 'Comunicado del entrenador'}
         first = next(editorial.draft_sentences(DRAFTS[0]))
