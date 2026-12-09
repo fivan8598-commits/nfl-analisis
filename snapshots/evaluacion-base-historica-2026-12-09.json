@@ -1,0 +1,197 @@
+{
+  "method": {
+    "window": 5,
+    "prior": "same-season, earlier local date, recorded yards and opportunities",
+    "eligibility": "minimum median opportunities in the five prior observations",
+    "conditionedTarget": "recorded yards and opportunities with offensive appearance",
+    "thresholds": {
+      "pass": 15,
+      "rush": 5,
+      "rec": 3
+    }
+  },
+  "sources": {
+    "archive": {
+      "through": "2026-11-25",
+      "updatedAt": "2026-11-26T14:58:59+00:00",
+      "games": 980,
+      "sha256": "98fcea9a9a7d57f733b40c644426bf04b8e27c8d35941cfb169d6071488e1f3c"
+    },
+    "espn": {
+      "checkedAt": "2026-12-08T22:28:09.702Z",
+      "extraGames": 29,
+      "sha256": "fc6da1221174cc01870a1390ab534b2f3dfd71c0814c3dc540034763f089d1bf"
+    },
+    "calendar": {
+      "updatedAt": "2026-12-08T22:27:49.929Z",
+      "sha256": "8844cc6a4343a5e52b641aea47c6c68a8788a5d57ed399de1694e9604a4a217f"
+    }
+  },
+  "estimates": [
+    {
+      "market": "pass",
+      "season": 2023,
+      "n": 269,
+      "first": "2023-10-12",
+      "last": "2024-01-07",
+      "actaCases": 0,
+      "maeMedian5": 65.18959107806691,
+      "maeMean5": 63.89144981412643,
+      "deltaMedianMinusMean": 1.2981412639404826
+    },
+    {
+      "market": "pass",
+      "season": 2024,
+      "n": 322,
+      "first": "2024-10-10",
+      "last": "2025-01-05",
+      "actaCases": 0,
+      "maeMedian5": 69.86335403726709,
+      "maeMean5": 68.03664596273295,
+      "deltaMedianMinusMean": 1.8267080745341298
+    },
+    {
+      "market": "pass",
+      "season": 2025,
+      "n": 324,
+      "first": "2025-10-09",
+      "last": "2026-01-04",
+      "actaCases": 0,
+      "maeMedian5": 69.41975308641975,
+      "maeMean5": 68.3845679012346,
+      "deltaMedianMinusMean": 1.035185185185156
+    },
+    {
+      "market": "pass",
+      "season": 2026,
+      "n": 177,
+      "first": "2026-10-15",
+      "last": "2026-12-07",
+      "actaCases": 42,
+      "maeMedian5": 63.98870056497175,
+      "maeMean5": 63.24971751412426,
+      "deltaMedianMinusMean": 0.7389830508474946
+    },
+    {
+      "market": "pass",
+      "season": "all",
+      "n": 1092,
+      "first": "2023-10-12",
+      "last": "2026-12-07",
+      "actaCases": 42,
+      "maeMedian5": 67.62820512820512,
+      "maeMean5": 66.34285714285711,
+      "deltaMedianMinusMean": 1.2853479853480174
+    },
+    {
+      "market": "rec",
+      "season": 2023,
+      "n": 1323,
+      "first": "2023-10-12",
+      "last": "2024-01-07",
+      "actaCases": 0,
+      "maeMedian5": 25.58125472411187,
+      "maeMean5": 25.707482993197285,
+      "deltaMedianMinusMean": -0.12622826908541745
+    },
+    {
+      "market": "rec",
+      "season": 2024,
+      "n": 1440,
+      "first": "2024-10-10",
+      "last": "2025-01-05",
+      "actaCases": 0,
+      "maeMedian5": 25.07986111111111,
+      "maeMean5": 24.533611111111128,
+      "deltaMedianMinusMean": 0.5462499999999838
+    },
+    {
+      "market": "rec",
+      "season": 2025,
+      "n": 1532,
+      "first": "2025-10-09",
+      "last": "2026-01-04",
+      "actaCases": 0,
+      "maeMedian5": 24.050913838120106,
+      "maeMean5": 23.99177545691905,
+      "deltaMedianMinusMean": 0.059138381201052935
+    },
+    {
+      "market": "rec",
+      "season": 2026,
+      "n": 913,
+      "first": "2026-10-15",
+      "last": "2026-12-07",
+      "actaCases": 249,
+      "maeMedian5": 25.288061336254106,
+      "maeMean5": 24.59101861993425,
+      "deltaMedianMinusMean": 0.6970427163198583
+    },
+    {
+      "market": "rec",
+      "season": "all",
+      "n": 5208,
+      "first": "2023-10-12",
+      "last": "2026-12-07",
+      "actaCases": 249,
+      "maeMedian5": 24.94105222734255,
+      "maeMean5": 24.682488479262684,
+      "deltaMedianMinusMean": 0.25856374807986426
+    },
+    {
+      "market": "rush",
+      "season": 2023,
+      "n": 475,
+      "first": "2023-10-12",
+      "last": "2024-01-07",
+      "actaCases": 0,
+      "maeMedian5": 25.623157894736842,
+      "maeMean5": 25.362105263157876,
+      "deltaMedianMinusMean": 0.2610526315789665
+    },
+    {
+      "market": "rush",
+      "season": 2024,
+      "n": 579,
+      "first": "2024-10-10",
+      "last": "2025-01-05",
+      "actaCases": 0,
+      "maeMedian5": 27.151986183074268,
+      "maeMean5": 26.348877374784145,
+      "deltaMedianMinusMean": 0.8031088082901209
+    },
+    {
+      "market": "rush",
+      "season": 2025,
+      "n": 622,
+      "first": "2025-10-09",
+      "last": "2026-01-04",
+      "actaCases": 0,
+      "maeMedian5": 25.593247588424436,
+      "maeMean5": 25.674919614147917,
+      "deltaMedianMinusMean": -0.08167202572348027
+    },
+    {
+      "market": "rush",
+      "season": 2026,
+      "n": 348,
+      "first": "2026-10-15",
+      "last": "2026-12-07",
+      "actaCases": 96,
+      "maeMedian5": 27.307471264367816,
+      "maeMean5": 26.820114942528726,
+      "deltaMedianMinusMean": 0.48735632183909194
+    },
+    {
+      "market": "rush",
+      "season": "all",
+      "n": 2024,
+      "first": "2023-10-12",
+      "last": "2026-12-07",
+      "actaCases": 96,
+      "maeMedian5": 26.34090909090909,
+      "maeMean5": 25.991205533596798,
+      "deltaMedianMinusMean": 0.34970355731229397
+    }
+  ]
+}
