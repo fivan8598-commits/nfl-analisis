@@ -41,3 +41,11 @@ test('los cortes incompletos y persistentes no pasan la verificación', async ()
   assert.deepEqual(pauses, [3_000, 5_000, 7_000, 7_000, 8_000]);
   assert.match(pending.error, /aún no tiene un corte/);
 });
+
+test('la cobertura de resúmenes sólo incluye ediciones completas del último día',async()=>{
+  const ready={source:'ESPN',publishedAt:checkedAt,spanishEdition:{preview:'Texto revisado'}};
+  const news=[ready,{...ready,source:'AS'},{source:'AS',publishedAt:checkedAt,description:'Avance'},
+    {...ready,publishedAt:'2026-11-20T00:00:00Z'},{...ready,publishedAt:'2026-11-26T00:00:00Z'}];
+  const result=await checks(async()=>reply({...published,news}));
+  assert.deepEqual(result.editorial,{headlines24h:3,summaries24h:2,sourcesWithSummary:2});
+});

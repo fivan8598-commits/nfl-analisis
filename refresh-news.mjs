@@ -51,7 +51,14 @@ export async function refreshNews({read = createFeedReader(), pause = sleep, now
     return failed('La API devolvió caché vieja, sin titulares o sin un corte verificable.');
   }
   if (data.stale === true && state !== 'partial') return failed('El servidor marcó el corte como atrasado.');
+  const recentNews=data.news.filter(item=>{
+    const age=time-Date.parse(item?.publishedAt);
+    return age>=0&&age<24*3600_000;
+  });
+  const ready=recentNews.filter(item=>typeof item.spanishEdition?.preview==='string'&&item.spanishEdition.preview.trim());
+  const sources=new Set(ready.map(item=>item.source).filter(Boolean));
   return {ok: true,
+    editorial:{headlines24h:recentNews.length,summaries24h:ready.length,sourcesWithSummary:sources.size},
     warning: state === 'partial' ? 'Cobertura parcial. El corte conserva las noticias previas de las fuentes que fallaron.' : null,
     message: data.news.length + ' titulares · revisión ' + data.checkedAt + ' · corte ' + data.updatedAt,
   };
@@ -62,6 +69,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (result.ok) {
     if (result.warning) console.log('::warning::' + result.warning);
     console.log(result.message);
+    if(process.env.NIFTL_TARGET==='solo-nfl'){
+      const {headlines24h,summaries24h,sourcesWithSummary}=result.editorial;
+      console.log('Edición de 24 h · '+summaries24h+' resúmenes internos de '+headlines24h+' titulares · '+sourcesWithSummary+' fuentes acreditadas con resumen.');
+    }
   } else {
     console.error('::error::' + result.error);
     process.exitCode = 1;
