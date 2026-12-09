@@ -150,3 +150,14 @@ test('el cliente reutiliza OIDC con ámbito fijo y envía GET y POST sin query n
   assert.equal(issued,1);
   assert.throws(()=>createMinuteClient({env:{...env,NIFTL_TARGET:'tribuna'}}),/solo NFL/);
 });
+
+test('un boxscore temporalmente atrasado mantiene el sondeo hasta el cierre verificado',async()=>{
+  function quality(time){
+    return time===start?{status:'partial',live:false,summary:{active:[{id:'401873109',state:'pending',stale:true}]}}:
+      {status:'completed',live:false,summary:{active:[]}};
+  }
+  const run=fixture({status:({time,state})=>ok(state(quality(time))),
+    refresh:({time,state})=>ok({ok:time!==start,...state(quality(time))})});
+  const result=await runMinute({...run.options,keepAlive:true});
+  assert.equal(result.partial,1);assert.equal(result.completed,1);assert.deepEqual(run.pauses,[60_000]);
+});

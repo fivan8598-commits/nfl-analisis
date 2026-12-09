@@ -34,7 +34,10 @@ function readSnapshot(reply,now,refresh=false) {
 }
 
 function activeWindow(data,now) {
-  return data?.live===true || (data?.kickoff>now&&data.kickoff-now<=pregame);
+  const active=data?.summary?.active;
+  const awaitingBoxscore=Array.isArray(active)&&active.some(game=>
+    /^\d{6,12}$/.test(String(game?.id))&&['pending','suspended','live'].includes(game.state));
+  return data?.live===true||awaitingBoxscore||(data?.kickoff>now&&data.kickoff-now<=pregame);
 }
 
 function refreshNeeded(data) {
