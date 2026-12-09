@@ -1,4 +1,4 @@
-import {appendFile} from 'node:fs/promises';
+import {appendFile,writeFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {createPicksReporter} from './feed-http.mjs';
 
@@ -9,6 +9,19 @@ const coverage = ['finalGames','individualBoxscores'];
 const cuts = ['scheduleCheckedAt','resultsCheckedAt'];
 const provenanceLabels = {published:'Publicación',reconstructed:'Reconstrucción',legacy:'Edición previa'};
 const count = value => Number.isSafeInteger(value) && value >= 0;
+const localDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cancun',year:'numeric',month:'2-digit',day:'2-digit'});
+const evaluationCounts=['publishedEditions','verifiedEditions','excludedEditions','uniqueProps','decided','void','pending','modelForecasts','comparablePrices','noVigPairs'];
+const groupCounts=['props','decided','win','loss','void','pending'];
+const statuses=new Set(['descriptive','insufficient-sample']);
+const sections={verified:'Verificados','higher-risk':'Mayor riesgo'};
+const measures={
+  model:{mean:[0,1],brier:[0,1]},
+  price:{meanBreakEven:[0,1],hitRate:[0,1],edge:[-1,1],flatUnitRoi:[-1,Infinity]},
+  noVig:{marketBrier:[0,1],modelBrier:[0,1],meanMarket:[0,1]},
+};
+const percent=new Intl.NumberFormat('es-MX',{style:'percent',maximumFractionDigits:1});
+const brier=new Intl.NumberFormat('es-MX',{maximumFractionDigits:3});
+
 
 function asDate(value) {
   if (typeof value !== 'string' || !utc.test(value)) return NaN;
@@ -32,6 +45,44 @@ function readExamples(input) {
   });
 }
 
+function metricsOf(source,keys) {
+  if(!source||keys.some(key=>!count(source[key])))throw new Error('El informe de evaluación trae una muestra incompleta.');
+  return Object.fromEntries(keys.map(key=>[key,source[key]]));
+}
+
+function nullableMeasure(value,min,max) {
+  if(value==null)return null;
+  if(!Number.isFinite(value)||value<min||value>max)throw new Error('El informe de evaluación trae un indicador inválido.');
+  return value;
+}
+
+function evaluationOf(value,checkedAt) {
+  if(value==null)return null;
+  const {version,asOf,window,method,groups}=value;
+  const day=date=>date===null||typeof date==='string'&&Number.isFinite(asDate(date+'T00:00:00Z'));
+  const stamp=asDate(asOf);
+  if(version!==1||!Number.isFinite(stamp)||stamp>checkedAt+30_000||
+    !window||!day(window.from)||!day(window.through)||(window.from&&window.through&&window.from>window.through)||
+    !count(window.archiveDays)||typeof window.hasEarlier!=='boolean'||
+    method?.edition!=='first-published-per-prop-and-section'||method.probability!=='conditional-on-decision'||
+    !count(method.minimumSample)||method.minimumSample<1||!Array.isArray(groups)||groups.length>150)
+    throw new Error('El informe de evaluación no tiene un formato compatible.');
+  return {version,asOf:new Date(stamp).toISOString(),window:{from:window.from,through:window.through,archiveDays:window.archiveDays,hasEarlier:window.hasEarlier},
+    method:{edition:method.edition,probability:method.probability,minimumSample:method.minimumSample},
+    coverage:metricsOf(value.coverage,evaluationCounts),
+    groups:groups.map(row=>{
+      if(!row||!Object.hasOwn(sections,row.section)||!(row.market===null||typeof row.market==='string'&&/^[a-z][a-z0-9_]{0,29}$/i.test(row.market))||
+        !statuses.has(row.status))throw new Error('El informe de evaluación trae un grupo inválido.');
+      const reads=Object.keys(measures).map(key=>{
+        const source=row[key];
+        if(!source||!statuses.has(source.status))throw new Error('El informe de evaluación trae un indicador incompleto.');
+        return [key,{...metricsOf(source,['n']),status:source.status,...Object.fromEntries(Object.entries(measures[key])
+          .map(([name,[min,max]])=>[name,nullableMeasure(source[name],min,max)]))}];
+      });
+      return {section:row.section,market:row.market,...metricsOf(row,groupCounts),hitRate:nullableMeasure(row.hitRate,0,1),status:row.status,...Object.fromEntries(reads)};
+    })};
+}
+
 function receipt(reply,stage,now) {
   if (reply.status !== 200) throw new Error(stage+' devolvió HTTP '+reply.status+'.');
   const body=reply.body, checkedAt=asDate(body?.checkedAt);
@@ -49,6 +100,7 @@ function receipt(reply,stage,now) {
     checkedAt,
     summary:Object.fromEntries([...counts,...coverage,...cuts,'scheduleStale'].map(key=>[key,summary[key]])),
     examples:readExamples(body.examples),
+    evaluation:evaluationOf(body.evaluation,checkedAt),
   };
 }
 
@@ -62,7 +114,49 @@ export async function verifyProductionPicks({client=createPicksReporter(),clock=
   return confirmed;
 }
 
-export function formatPicksReport({checkedAt,summary,examples}) {
+function evaluationLines(evaluation) {
+  const heading=['','#### Evaluación de picks publicados',''];
+  if (!evaluation) return [...heading,'No hay una evaluación disponible en el corte confirmado.'];
+  const {coverage,window,method,groups,asOf}=evaluation;
+  const pct=value=>value==null?'—':percent.format(value);
+  const decimal=value=>value==null?'—':brier.format(value);
+  const lines=[...heading,
+    '- Corte de la evaluación '+asOf+' (UTC).',
+    '- Ventana del archivo '+(window.from&&window.through?window.from+' a '+window.through:'sin días con registros')+
+      (window.hasEarlier?' · hay días anteriores fuera de esta revisión.':'.'),
+    '- '+coverage.uniqueProps+' selecciones únicas · '+coverage.decided+' con decisión · '+coverage.void+' nulas · '+coverage.pending+' pendientes.',
+    '- '+coverage.modelForecasts+' con probabilidad del modelo · '+coverage.comparablePrices+' con cuota comparable · '+coverage.noVigPairs+' con ambos lados del mercado.',
+    '- Umbral de lectura descriptiva, '+method.minimumSample+' observaciones por indicador. Los nulos quedan fuera de los porcentajes de acierto.'];
+  if (!coverage.decided) lines.push('','Aún no hay una muestra de selecciones con resultado para evaluar. Se conserva el corte de la revisión.');
+  else if (coverage.decided<method.minimumSample) lines.push('','Muestra insuficiente para extraer conclusiones. Se muestran las cifras observadas y su tamaño.');
+  if (!groups.length) return lines;
+  lines.push('','| Sección | Mercado | Aciertos / decididos | Acierto | Brier modelo | Equilibrio del precio | Retorno hipotético | Brier mercado / modelo sin margen |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for(const group of groups){
+    const {section,market,win,decided,model,price,noVig,status}=group;
+    const samplesFor=(result,n)=>result+' (n='+n+')';
+    lines.push('| '+sections[section]+(status==='insufficient-sample'?' · muestra insuficiente':'')+' | '+(market||'Todos')+
+      ' | '+win+' / '+decided+' | '+pct(group.hitRate)+' | '+samplesFor(decimal(model.brier),model.n)+
+      ' | '+samplesFor(pct(price.meanBreakEven),price.n)+' | '+samplesFor(pct(price.flatUnitRoi),price.n)+
+      ' | '+samplesFor(decimal(noVig.marketBrier)+' / '+decimal(noVig.modelBrier),noVig.n)+' |');
+  }
+  return lines;
+}
+
+export async function writePicksReport(report,env=process.env) {
+  const date=localDate.format(report.checkedAt);
+  if(env.NIFTL_PICKS_REPORT) {
+    const artifact={schema:1,target:'solo-nfl',date,checkedAt:new Date(report.checkedAt).toISOString(),
+      summary:report.summary,evaluation:report.evaluation};
+    await writeFile(env.NIFTL_PICKS_REPORT,JSON.stringify(artifact,null,2)+'\n',{mode:0o600});
+  }
+  if(env.GITHUB_OUTPUT)await appendFile(env.GITHUB_OUTPUT,'report_date='+date+'\n');
+  const output=formatPicksReport(report);
+  if(env.GITHUB_STEP_SUMMARY)await appendFile(env.GITHUB_STEP_SUMMARY,output);
+  return output;
+}
+
+export function formatPicksReport({checkedAt,summary,examples,evaluation}) {
   const samples=examples.map(({date,gameId,provenance,player,market,side,line,actual,state})=>{
     const condition=[side,line].filter(value=>value!==null).join(' ');
     return '- '+[date,'Partido '+gameId,provenanceLabels[provenance],player,[market,condition].filter(Boolean).join(' '),
@@ -71,7 +165,7 @@ export function formatPicksReport({checkedAt,summary,examples}) {
   return [
     '### Niftl solo NFL · producción autenticada',
     '',
-    '- Informe confirmado el '+new Date(checkedAt).toISOString()+' (UTC).',
+    '- Revisión del '+localDate.format(checkedAt)+' en Cancún. Corte confirmado '+new Date(checkedAt).toISOString()+' (UTC).',
     '- Publicados '+summary.published+', acertados '+summary.acertado+', fallados '+summary.fallado+
       ', nulos '+summary.nulo+', pendientes '+summary.pendiente+'.',
     '- Reconstruidos '+summary.reconstructed+', previos '+summary.legacy+', días en archivo '+summary.archiveDays+
@@ -79,6 +173,7 @@ export function formatPicksReport({checkedAt,summary,examples}) {
     '- Cartelera '+(summary.scheduleCheckedAt||'sin corte')+(summary.scheduleStale?' · conserva un corte anterior.':'.'),
     '- Actas '+(summary.resultsCheckedAt||'sin corte')+'. Finales '+(summary.finalGames??'sin dato')+
       ' · actas individuales '+(summary.individualBoxscores??'sin dato')+'.',
+    ...evaluationLines(evaluation),
     ...(samples.length?['','#### Ejemplos verificados',...samples]:[]),
     '',
   ].join('\n');
@@ -87,10 +182,9 @@ export function formatPicksReport({checkedAt,summary,examples}) {
 if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const result=await verifyProductionPicks();
-    const output=formatPicksReport(result);
+    const output=await writePicksReport(result);
     if (result.summary.scheduleStale) console.log('::warning::La cartelera conserva un corte anterior.');
     console.log(output);
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,output);
   } catch (error) {
     console.error('::error::'+(error?.name==='Error'?error.message:'No se pudo comprobar el informe de producción.'));
     process.exitCode=1;

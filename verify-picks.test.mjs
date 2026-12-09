@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createBoardWriter,createFeedReader,createPicksReporter} from './feed-http.mjs';
-import {formatPicksReport,verifyProductionPicks} from './verify-picks.mjs';
+import {formatPicksReport,verifyProductionPicks,writePicksReport} from './verify-picks.mjs';
 
 const origin='https://niftl-solo-nfl.lissomegardenia2.chatgpt.site';
 const checkedAt='2026-12-08T22:03:00.000Z';
@@ -85,4 +88,67 @@ test('el destino se limita a los orígenes previstos y un HTML 200 no confirma p
   assert.equal((await createFeedReader(options)('cartelera')).status,200);
   assert.deepEqual(await createBoardWriter(options)([{gameId:'401873106'}]),{status:200,ok:false});
   assert.deepEqual(calls,[origin+'/api/cartelera',origin+'/api/interno/lineas']);
+});
+
+function evaluation({empty=false,asOf=checkedAt}={}) {
+  return {version:1,asOf,
+    window:{from:empty?null:'2026-12-06',through:empty?null:'2026-12-07',archiveDays:empty?0:2,hasEarlier:!empty},
+    method:{edition:'first-published-per-prop-and-section',probability:'conditional-on-decision',minimumSample:30},
+    coverage:{publishedEditions:empty?0:1,verifiedEditions:empty?0:1,excludedEditions:0,uniqueProps:empty?0:3,
+      decided:empty?0:2,void:empty?0:1,pending:0,modelForecasts:empty?0:2,comparablePrices:empty?0:2,noVigPairs:0},
+    groups:empty?[]:[{section:'verified',market:null,props:3,decided:2,win:1,loss:1,void:1,pending:0,hitRate:.5,
+      status:'insufficient-sample',model:{n:2,mean:.61,brier:.25,status:'insufficient-sample'},
+      price:{n:2,meanBreakEven:.54,hitRate:.5,edge:-.04,flatUnitRoi:-.05,status:'insufficient-sample'},
+      noVig:{n:0,marketBrier:null,modelBrier:null,meanMarket:null,status:'insufficient-sample'}}]};
+}
+
+test('conserva el corte confirmado y los agregados en archivos de revisión sin propagar campos sensibles',async t=>{
+  const scratch=await mkdtemp(join(tmpdir(),'niftl-picks-report-'));
+  t.after(()=>rm(scratch,{recursive:true,force:true}));
+  const early='2026-12-09T02:03:00.000Z';
+  const server=evaluation({asOf:early});
+  server.raw={authorization:'Bearer fixture-secret'};
+  server.rows=[{line:249.5,player:'Alias privado',src:'https://example.test/private'}];
+  server.groups[0].model.token='fixture-private';
+  const response=report({checkedAt:early,evaluation:server,credential:'fixture-oidc'});
+  const confirmed=await verifyProductionPicks({client:stub(response,response),clock:()=>Date.parse(early)+1000});
+  const paths={NIFTL_PICKS_REPORT:join(scratch,'report.json'),
+    GITHUB_STEP_SUMMARY:join(scratch,'summary.md'),GITHUB_OUTPUT:join(scratch,'output')};
+  const markdown=await writePicksReport(confirmed,paths);
+  const artifactText=await readFile(paths.NIFTL_PICKS_REPORT,'utf8');
+  const saved=JSON.parse(artifactText);
+  assert.equal(saved.schema,1);
+  assert.equal(saved.target,'solo-nfl');
+  assert.equal(saved.date,'2026-12-08');
+  assert.equal(saved.checkedAt,early);
+  assert.equal(saved.evaluation.asOf,early);
+  assert.equal(saved.evaluation.groups[0].price.flatUnitRoi,-.05);
+  assert.equal(saved.evaluation.groups[0].noVig.marketBrier,null);
+  assert.equal(Object.hasOwn(saved,'examples'),false);
+  assert.doesNotMatch(artifactText,/Alias|https:|fixture-|Bearer|rows|authorization|249\.5/);
+  assert.doesNotMatch(markdown,/Alias privado|https:|fixture-private|Bearer fixture-secret/);
+  assert.match(markdown,/muestra insuficiente/i);
+  assert.ok(markdown.includes("Brier mercado / modelo sin margen"));
+  assert.equal(await readFile(paths.GITHUB_OUTPUT,'utf8'),'report_date=2026-12-08\n');
+  assert.equal(await readFile(paths.GITHUB_STEP_SUMMARY,'utf8'),markdown);
+});
+
+test('sigue informando la fecha y el corte cuando todavía no hay partidos o selecciones evaluables',async()=>{
+  const response=report({examples:[],evaluation:evaluation({empty:true})});
+  const result=await verifyProductionPicks({client:stub(response,response),clock:()=>now});
+  const markdown=formatPicksReport(result);
+  assert.match(markdown,/Ventana del archivo sin días con registros/);
+  assert.match(markdown,/Aún no hay una muestra de selecciones con resultado/);
+  assert.ok(markdown.includes(checkedAt));
+  assert.doesNotMatch(markdown,/\| Sección/);
+});
+
+test('la lectura de retorno comprueba la evaluación y rechaza tasas fuera de rango',async()=>{
+  const response=report({evaluation:evaluation()});
+  const newer=structuredClone(response);
+  newer.body.evaluation.groups[0].model.brier=.54;
+  await assert.rejects(verifyProductionPicks({client:stub(response,newer),clock:()=>now}),/difieren/);
+  const malformed=structuredClone(response);
+  malformed.body.evaluation.groups[0].price.meanBreakEven=1.1;
+  await assert.rejects(verifyProductionPicks({client:stub(malformed,malformed),clock:()=>now}),/indicador inválido/);
 });

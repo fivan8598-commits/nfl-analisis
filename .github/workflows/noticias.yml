@@ -79,4 +79,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Revisar picks y confirmar el informe de producción
+        id: informe
+        env:
+          NIFTL_PICKS_REPORT: ${{ runner.temp }}/niftl-picks-evaluation.json
         run: node verify-picks.mjs
+      - name: Conservar evaluación de picks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: picks-solo-nfl-${{ steps.informe.outputs.report_date }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/niftl-picks-evaluation.json
+          if-no-files-found: error
+          retention-days: 30
