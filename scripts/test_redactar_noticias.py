@@ -29,8 +29,57 @@ TITLE = 'Receiver expected to miss next game'
 TITLE_ES = 'El receptor se perdería el próximo partido'
 ARGS = SimpleNamespace(corrections=1)
 
+DATED_SOURCE = (
+    'Mara posts holiday recipes and shares her partner’s feedback.\n'
+    'Dec. 1: Cocoa biscuits\nMara’s rating: 9.1\n'
+    'Dec. 2: Walnut bread\nMara’s rating: Excellent, but disliked the chopped nuts.\n'
+    'Dec. 6: Lemon wafers\nMara’s rating: N/A\nLemon wafers reached the Arden Stadium press box.\n'
+    'Dec. 8: Shortbread stars\nMara’s rating: N/A'
+)
+DATED_TRANSLATION = (
+    '1 de dic: Galletas de cacao\nCalificación de Mara: 9.1\n'
+    '2 de dic: Pan de nuez\nCalificación de Mara: Excelente, pero no le gustaron las nueces troceadas.\n'
+    '6 de dic: Barquillos de limón\nCalificación de Mara: N/A\nLlegaron al palco del estadio Arden.\n'
+    '8 de dic: Estrellas de mantequilla\nCalificación de Mara: N/A'
+)
+
 
 class EditorialTest(unittest.TestCase):
+    def test_review_cannot_approve_one_rating_or_transfer_another_items_place_and_date(self):
+        paragraphs = [
+            'Mara solo calificó una receta, sus galletas de cacao, con una puntuación de 9.1. '
+            'Dijo que el pan de nuez le encantó durante la entrega en el estadio Arden el 6 de diciembre.'
+        ]
+        request = {'texto_original': DATED_SOURCE, 'texto_en_espanol': DATED_TRANSLATION, 'comprueba_continuidad': True}
+        with patch.object(editorial, 'model_json', return_value={'verdict':'ok'}) as model:
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'conteo exclusivo o un vínculo'):
+                editorial.review_fragment(None, ARGS, paragraphs, request, confirm=True)
+        audit = model.call_args.args[4]
+        self.assertEqual([row['linea'] for row in audit['limites_de_elementos']], [2, 4, 6, 9])
+        self.assertEqual([(issue['id'], issue['tipo']) for issue in audit['vinculos_a_corroborar']],
+                         [(1, 'conteo exclusivo'), (2, 'contexto de otro elemento')])
+
+    def test_counts_numeric_rating_separately_and_keeps_location_with_its_own_item(self):
+        paragraphs = [
+            'Mara solo calificó una receta con una nota numérica: las galletas de cacao, con 9.1. '
+            'El pan de nuez le pareció excelente, aunque dejó claro que no le gustaron las nueces troceadas. '
+            'Los barquillos de limón del 6 de diciembre llegaron al palco del estadio Arden.'
+        ]
+        request = {'texto_original': DATED_SOURCE, 'texto_en_espanol': DATED_TRANSLATION}
+        with patch.object(editorial, 'model_json', return_value={'verdict':'ok'}) as model:
+            self.assertEqual(editorial.review_fragment(None, ARGS, paragraphs, request), paragraphs)
+        self.assertNotIn('vinculos_a_corroborar', model.call_args.args[4])
+        items = editorial.dated_items(DATED_SOURCE)
+        self.assertEqual(editorial.review_item_links([(0, 'Mara solo calificó una receta de pan.')], items, DATED_TRANSLATION), [])
+        wrong = editorial.review_item_links([(0, 'Mara dio al pan de nuez una calificación de 9.1.')], items, DATED_TRANSLATION)
+        self.assertEqual([issue['tipo'] for issue in wrong], ['puntuación de otro elemento'])
+
+    def test_unstructured_articles_keep_the_existing_reviewer_contract(self):
+        with patch.object(editorial, 'model_json', return_value={'verdict':'ok'}) as model:
+            self.assertEqual(editorial.review_fragment(None, ARGS, DRAFTS, {'texto_original': ' '.join(ORIGINAL)}), DRAFTS)
+        self.assertNotIn('limites_de_elementos', model.call_args.args[4])
+        self.assertNotIn('vinculos_a_corroborar', model.call_args.args[4])
+
     def test_an_affiliation_cannot_introduce_a_team_absent_from_the_article(self):
         summary = ['Wilfork y Harrison, parte de la defensa de los Vikingos, quedaron fuera de la votación.']
         with self.assertRaisesRegex(editorial.InvalidDraft, 'afiliación'):
