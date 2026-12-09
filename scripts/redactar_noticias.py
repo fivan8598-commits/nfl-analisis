@@ -95,9 +95,19 @@ EXTRACT_FACTS = (
 DRAFT_FACTS = (
     'Redacta el resumen desde las fichas. Escríbelas como prosa nueva, ordenada por la importancia de los hechos '
     'y no como una lista. Construye tus propias oraciones relacionando las fichas. Conserva nombres, atribución, '
-    'cifras y condiciones. Si no hay un dato en las fichas, omítelo. Respeta los límites de palabras sin relleno. '
+    'cifras y condiciones. No sumes estadísticas ni introduzcas años implícitos. Si no hay un dato en las fichas, omítelo. '
+    'Respeta los límites de palabras sin relleno. '
     'Si recibes un borrador para ajustar la longitud, conserva sus hechos correctos y sigue el ajuste de longitud. '
     'Consulta fichas que todavía no aparecen para ampliar sin repetirte.'
+)
+SENTENCE_RESERVE = (
+    'El primer borrador tendrá una reserva editorial. Abre con la noticia central y desarrolla suficientes '
+    'detalles distintos, todos sustentados en fichas. Usa oraciones completas, con sujetos identificables aun '
+    'cuando deba omitirse algún detalle intermedio. Respeta la longitud solicitada para este borrador.'
+)
+CONTINUITY = (
+    ' Comprueba también que los sujetos, pronombres y transiciones se entiendan con este borrador completo, '
+    'y que el texto cubra el acontecimiento central sin reiterarlo como relleno.'
 )
 FACT_FIELDS = ('sujeto', 'hecho', 'contexto')
 REWRITE = (
@@ -158,6 +168,13 @@ class LengthDraft(InvalidDraft):
         super().__init__(f'El borrador tuvo {count} palabras. Debe tener entre {minimum} y {maximum}.')
         self.paragraphs = paragraphs
         self.count = count
+
+
+class DraftNumerals(InvalidDraft):
+    def __init__(self, paragraphs, values):
+        super().__init__('Hay cifras sin respaldo textual. Usa solo los números del material.')
+        self.paragraphs = paragraphs
+        self.values = values
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -561,7 +578,57 @@ def fit_sentences(paragraphs, minimum, maximum):
     return [' '.join(sentences) for sentences in output if sentences]
 
 
-def validate(paragraphs, translation, title, total_words, *, original=None, shorten=False):
+def supported_numerals(text):
+    return {value for sign, token in numeral_tokens(text) for value in numeral_options(sign, token)}
+
+
+def unsupported_numerals(text, supported):
+    return list(dict.fromkeys(sign + token if sign in {'-', '+'} else token
+                             for sign, token in numeral_tokens(text) if supported.isdisjoint(numeral_options(sign, token))))
+
+
+def fit_independent_sentences(paragraphs, sources, supported, minimum, maximum):
+    blocked = {gram for source in sources for gram in ngrams(normalized_words(source), 8)}
+    sections = [[sentence for sentence in draft_sentences(paragraph) if sentence.strip()] for paragraph in paragraphs]
+    sentences = [(section, sentence, tuple(normalized_words(sentence))) for section, items in enumerate(sections) for sentence in items]
+    if not sentences or len(sentences) > 40:
+        return None
+
+    def usable(sentence, tokens):
+        return (bool(tokens) and not any(gram in blocked for gram in ngrams(tokens, 8))
+                and not unsupported_numerals(sentence, supported))
+
+    # The lead is mandatory. If it needs work, return to the normal editorial correction.
+    first_section, first, first_tokens = sentences[0]
+    if not usable(first, first_tokens) or word_count(first) > maximum:
+        return None
+    paths = {(word_count(first), first_tokens[-7:]): (1 << first_section, (0,))}
+    for index, (section, sentence, tokens) in enumerate(sentences[1:], 1):
+        if not usable(sentence, tokens):
+            continue
+        length = word_count(sentence)
+        for (used, tail), (breadth, sequence) in list(paths.items()):
+            size = used + length
+            if size > maximum or any(gram in blocked for gram in ngrams(tail + tokens[:7], 8)):
+                continue
+            key = (size, (tail + tokens)[-7:])
+            candidate = (breadth | (1 << section), sequence + (index,))
+            if key not in paths or candidate[0].bit_count() > paths[key][0].bit_count():
+                paths[key] = candidate
+        if len(paths) > 30_000:
+            return None
+    winners = [(breadth.bit_count(), -abs(2 * used - minimum - maximum), -len(sequence), sequence)
+               for (used, _), (breadth, sequence) in paths.items() if used >= minimum]
+    if not winners:
+        return None
+    selected = [[] for _ in paragraphs]
+    for index in max(winners)[3]:
+        section, sentence, _ = sentences[index]
+        selected[section].append(sentence)
+    return [' '.join(items) for items in selected if items]
+
+
+def validate(paragraphs, translation, title, total_words, *, original=None, shorten=False, sentence_reserve=False):
     if not isinstance(paragraphs, list) or not 1 <= len(paragraphs) <= 180:
         raise InvalidDraft('Entrega un arreglo de párrafos en paragraphs.')
     if any(not isinstance(p, str) or not p.strip() or PLAIN_LINE.search(p) or LIST_MARKUP.search(p) for p in paragraphs):
@@ -571,7 +638,16 @@ def validate(paragraphs, translation, title, total_words, *, original=None, shor
     sources = (translation, original or '', title)
     count = word_count(output)
     minimum, maximum = math.ceil(total_words * .45), math.floor(total_words * .55)
-    if shorten and count > maximum:
+    supported = supported_numerals(translation + '\n' + title)
+    if sentence_reserve and count >= minimum and (count > maximum or copied_passages(output, sources)
+                                                  or unsupported_numerals(output, supported)):
+        fitted = fit_independent_sentences(paragraphs, sources, supported, minimum, maximum)
+        if fitted:
+            try:
+                return validate(fitted, translation, title, total_words, original=original)
+            except InvalidDraft:
+                pass
+    if shorten and not sentence_reserve and count > maximum:
         independent = [' '.join(sentence for sentence in draft_sentences(p) if not copied_passages(sentence, sources))
                        for p in paragraphs]
         # Keep a lead before selecting sentences so the remaining copy still has a place to start.
@@ -586,9 +662,9 @@ def validate(paragraphs, translation, title, total_words, *, original=None, shor
         raise LiteralDraft(paragraphs, passages)
     if len({tuple(normalized_words(p)) for p in paragraphs}) != len(paragraphs):
         raise InvalidDraft('Hay párrafos repetidos. Usa ese espacio para detalles pertinentes de la fuente.')
-    supported = {value for sign, token in numeral_tokens(translation + '\n' + title) for value in numeral_options(sign, token)}
-    if any(supported.isdisjoint(numeral_options(sign, token)) for sign, token in numeral_tokens(output)):
-        raise InvalidDraft('Hay cifras sin respaldo textual. Usa solo los números del material.')
+    unsupported = unsupported_numerals(output, supported)
+    if unsupported:
+        raise DraftNumerals(paragraphs, unsupported)
     if not minimum <= count <= maximum:
         raise LengthDraft(paragraphs, count, minimum, maximum)
     return paragraphs
@@ -790,7 +866,8 @@ def review_fragment(http, args, paragraphs, request, *, confirm=False):
     data['oraciones'] = [{'id': index, 'text': sentence} for index, (_, sentence) in enumerate(sentences, 1)]
     if confirm:
         data['modo'] = 'solo_dictamen'
-    decision = model_json(http, args, 'Revisión editorial', EDITOR, data, 42 if confirm else 440, review=True)
+    system = EDITOR + CONTINUITY if request.get('comprueba_continuidad') else EDITOR
+    decision = model_json(http, args, 'Revisión editorial', system, data, 42 if confirm else 440, review=True)
     verdict, edits = decision.get('verdict'), decision.get('edits')
     if verdict == 'ok' and (edits is None or edits == []):
         return paragraphs
@@ -874,22 +951,30 @@ def extract_facts(http, args, draft_request, original=None):
     facts = clean_facts(response.get('fichas'))
     source_grams = {gram for source in (data['texto_en_espanol'], original or '')
                     for gram in ngrams(normalized_words(source), 8)}
+    source_values = supported_numerals(data['texto_en_espanol'] + '\n' + data.get('titular_de_referencia', ''))
     def contains_literal(fact):
         return any(gram in source_grams for gram in ngrams(normalized_words(' '.join(fact.values())), 8))
 
+    facts = [fact for fact in facts if not unsupported_numerals(' '.join(fact.values()), source_values)]
+    if not facts:
+        raise InvalidDraft('Las fichas contienen cifras sin respaldo en la fuente.')
     affected = [index for index, fact in enumerate(facts) if contains_literal(fact)]
     if affected:
         request = {'fichas': [facts[index] for index in affected]}
         refine = (
-            'Reformula sólo estas fichas telegráficas en español. Cada ficha repite palabras del artículo. '
+            'Reformula sólo estas fichas telegráficas en español para evitar calcos del artículo. '
             'Cambia la estructura de sus campos y exprésalos en fragmentos propios. Conserva nombres, cifras, '
             'la atribución y si el hecho ocurrió o estaba previsto. Mantén cantidad, orden y campos. Sólo JSON.'
         )
         amended = model_json(http, args, 'Reformulación de fichas', refine, request,
                              len(affected) * 76 + 80, schema=fact_schema(len(affected), len(affected)))
         replacements = clean_facts(amended.get('fichas'))
-        if len(replacements) != len(affected) or any(contains_literal(fact) for fact in replacements):
+        if len(replacements) != len(affected):
+            raise InvalidDraft('La reformulación perdió fichas de hechos.')
+        if any(contains_literal(fact) for fact in replacements):
             raise InvalidDraft('Las fichas todavía contienen pasajes literales de la fuente.')
+        if any(unsupported_numerals(' '.join(fact.values()), source_values) for fact in replacements):
+            raise InvalidDraft('Las fichas todavía contienen cifras sin respaldo en la fuente.')
         for index, replacement in zip(affected, replacements):
             facts[index] = replacement
     return facts
@@ -934,18 +1019,22 @@ def model_draft(http, args, title, text, original, words, part, parts, published
     if from_facts:
         request['fichas'] = extract_facts(http, args, request, original)
         request.pop('texto_en_espanol')
+        verification['comprueba_continuidad'] = True
+        reserve_maximum = math.floor(words * .70)
+        request.update(palabras_objetivo=round(words * .675), minimo=min(reserve_maximum, math.ceil(words * .65)), maximo=reserve_maximum)
     literal = None
     for attempt in range(args.corrections + 1):
         try:
             if literal and localized_rewrite:
                 proposed = rewrite_literal_sentences(http, args, literal, title)
             else:
-                system = SYSTEM + DRAFT_FACTS if from_facts else SYSTEM
+                system = ' '.join((SYSTEM, DRAFT_FACTS, SENTENCE_RESERVE)) if from_facts else SYSTEM
                 if literal:
                     system += REWRITE
-                response = model_json(http, args, 'Modelo local', system, request, min(1800, max(160, maximum * 3 + 80)))
+                response = model_json(http, args, 'Modelo local', system, request,
+                                      min(1940, max(160, request['maximo'] * 3 + 80)))
                 proposed = response.get('paragraphs')
-            draft = validate(proposed, text, title, words, original=original, shorten=True)
+            draft = validate(proposed, text, title, words, original=original, shorten=True, sentence_reserve=from_facts)
             reviewed = review_fragment(http, args, draft, verification)
             if reviewed == draft:
                 return draft
@@ -958,11 +1047,19 @@ def model_draft(http, args, title, text, original, words, part, parts, published
             literal = error if isinstance(error, LiteralDraft) else None
             if from_facts and isinstance(error, LengthDraft):
                 request['borrador_para_ajustar'] = error.paragraphs
-                difference = request['palabras_objetivo'] - error.count
+                difference = verification['palabras_objetivo'] - error.count
+                request.update(palabras_objetivo=verification['palabras_objetivo'], minimo=minimum, maximo=maximum)
                 request['ajuste_de_longitud'] = (
                     f'Agrega unas {difference} palabras integrando datos concretos de las fichas que faltan. '
                     'Sin repetir, añadir opiniones ni sustituir los hechos ya correctos.' if difference > 0
                     else f'Recorta unas {-difference} palabras omitiendo detalles secundarios. Conserva los hechos esenciales.'
+                )
+            if from_facts and isinstance(error, DraftNumerals):
+                request['borrador_para_ajustar'] = error.paragraphs
+                request['cifras_sin_respaldo'] = error.values
+                request['ajuste_de_longitud'] = (
+                    'Elimina las cifras marcadas o conserva lo que dicen las fichas con su valor literal. '
+                    'No introduzcas totales nuevos. Completa con otros hechos para alcanzar la longitud solicitada.'
                 )
             if literal and not localized_rewrite:
                 request['borrador_para_reescribir'] = error.paragraphs
@@ -992,6 +1089,8 @@ def parse_args():
     parser.add_argument('--model-name', default=os.environ.get('NIFTL_MODEL_NAME', 'niftl'))
     parser.add_argument('--limit', type=int, default=2)
     parser.add_argument('--language', choices=('es', 'en'), help='Trabaja sólo la cola de este idioma de origen.')
+    parser.add_argument('--fallback-on-skipped', action='store_true',
+                        help='Prueba un candidato adicional si el primero ya está publicado o su original es inaccesible.')
     parser.add_argument('--model-timeout', type=float, default=75)
     parser.add_argument('--budget-seconds', type=float, default=260)
     parser.add_argument('--corrections', type=int, choices=(1, 2), default=1)
@@ -1017,10 +1116,12 @@ def confirm_summary(site, url, published, paragraphs, words, translated_words, t
 
 
 def process(site, args):
+    fallback = getattr(args, 'fallback_on_skipped', False)
+    queue_limit = args.limit + int(fallback)
     if args.pending_only or not args.queue_file:
-        items = select_queue(site.pending(), args.limit, getattr(args, 'language', None))
+        items = select_queue(site.pending(), queue_limit, getattr(args, 'language', None))
     else:
-        items = queue_items(json.loads(args.queue_file.read_text(encoding='utf-8')))[:args.limit]
+        items = queue_items(json.loads(args.queue_file.read_text(encoding='utf-8')))[:queue_limit]
     if args.pending_only:
         if args.queue_file:
             selected = [{'url': item['url'], 'title': item['title']} for item in items]
@@ -1028,8 +1129,11 @@ def process(site, args):
         print(len(items))
         return 0
     trusted_url(args.model_url, local_only=True)
-    published = pending = skipped = 0
+    published = pending = skipped = attempted = 0
     for index, item in enumerate(items, 1):
+        if attempted >= args.limit:
+            break
+        attempted += 1
         try:
             result = site.original(item['url'])
             if not isinstance(result, dict):
@@ -1037,6 +1141,8 @@ def process(site, args):
             if result.get('status') in {'ready', 'unavailable'}:
                 print(f'Artículo {index}: {"ya publicado" if result["status"] == "ready" else "original no disponible"}.')
                 skipped += 1
+                if fallback:
+                    attempted -= 1
                 continue
             original, words, fingerprint = result.get('paragraphs'), result.get('sourceWords'), result.get('fingerprint')
             if (not isinstance(original, list) or not original or not all(isinstance(p, str) and p.strip() for p in original)
@@ -1044,7 +1150,7 @@ def process(site, args):
                 raise RequestFailure('Original', 'faltan texto, conteo o huella verificables')
             language = editorial_language(result.get('language'), item['url'])
             title = article_title(result, item['title'])
-            with site.http.reserve_for_queue(index < len(items)):
+            with site.http.reserve_for_queue(index < len(items) and attempted < args.limit):
                 paragraphs, translated_words, title_es = summarize(site.http, args, title, original, words, language,
                                                                   publication_context(result.get('publishedAt')))
             require_readback = getattr(args, 'verify_publication', False)
@@ -1061,7 +1167,7 @@ def process(site, args):
                 pending += 1
                 continue
             print(f'Artículo {index}: se alcanzó el presupuesto de esta ejecución.', file=sys.stderr)
-            pending += len(items) - index + 1
+            pending += min(len(items) - index + 1, args.limit - attempted + 1)
             break
         except (RequestFailure, InvalidDraft) as error:
             pending += 1

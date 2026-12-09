@@ -3,7 +3,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import redactar_noticias as editorial
 
@@ -118,6 +118,36 @@ class EditorialTest(unittest.TestCase):
                                           len(TRANSLATED[0].split()), 1, 1, None)
         self.assertEqual(actual, [DRAFTS[0]])
         self.assertEqual(calls, ['Extracción de hechos', 'Modelo local', 'Modelo local', 'Revisión editorial'])
+
+    def test_sentence_reserve_avoids_literal_spans_across_boundaries_and_unsupported_figures(self):
+        lead = 'Seattle anunció que añadirá al veterano corredor a su equipo de prácticas.'
+        first = 'Wilson agregó 87 yardas en 14 acarreos.'
+        second = 'Velus Jones Jr. permanece disponible como recambio durante el resto de la campaña.'
+        unsupported = 'Se espera que el refuerzo debute en 2031 con un contrato nuevo.'
+        alternative = 'El grupo conservará los roles que ha utilizado en sus partidos recientes.'
+        sources = ('Sus números fueron 87 yardas en 14 acarreos. Velus Jones Jr. completa el grupo.',)
+        known = editorial.supported_numerals(sources[0])
+        proposal = [lead, ' '.join([first, second, unsupported, alternative])]
+        minimum = editorial.word_count(' '.join([lead, first, alternative]))
+        selected = editorial.fit_independent_sentences(proposal, sources, known, minimum, minimum + 7)
+        text = ' '.join(selected)
+        self.assertTrue(text.startswith(lead))
+        self.assertIn(alternative, text)
+        self.assertFalse(first in text and second in text)
+        self.assertEqual(editorial.copied_passages(text, sources), [])
+        self.assertEqual(editorial.unsupported_numerals(text, known), [])
+        self.assertIsNone(editorial.fit_independent_sentences([unsupported, *proposal], sources, known, minimum, minimum + 7))
+
+    def test_editor_can_reject_the_whole_selected_summary_after_reading_the_original(self):
+        proposals = [DRAFTS[0] + ' La versión incluye un dato secundario sin respaldo para el año 2031.']
+        count = editorial.word_count(TRANSLATED[0])
+        result = editorial.validate(proposals, TRANSLATED[0], TITLE_ES, count, original=ORIGINAL[0], sentence_reserve=True)
+        self.assertEqual(result, [DRAFTS[0]])
+        with patch.object(editorial, 'model_json', return_value={'verdict': 'reject'}) as model:
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'revisión editorial'):
+                editorial.review_fragment(None, ARGS, result, {'texto_original': ORIGINAL[0], 'comprueba_continuidad': True})
+        self.assertEqual(model.call_args.args[4]['texto_original'], ORIGINAL[0])
+        self.assertIn('transiciones', model.call_args.args[3])
 
     def test_language_queues_take_distinct_sources_and_leave_other_sites_unchanged(self):
         english = {'url': 'https://www.espn.com/nfl/story/_/id/12345678/one', 'title': TITLE}
@@ -391,7 +421,6 @@ class EditorialTest(unittest.TestCase):
         })
 
     def test_readback_checks_exact_content_and_spanish_counts_before_claiming_success(self):
-        from unittest.mock import Mock
         path = 'https://www.espn.com/nfl/story/_/id/12345678/example'
         expected = {'status': 'ready', 'language': 'es', 'paragraphs': DRAFTS, 'titleEs': TITLE_ES,
                     'sourceWords': 80, 'translatedWords': 107,
@@ -404,6 +433,40 @@ class EditorialTest(unittest.TestCase):
         site.original.return_value = {'status': 'processing'}
         with self.assertRaisesRegex(editorial.RequestFailure, 'Lectura de retorno'):
             editorial.confirm_summary(site, path, expected, DRAFTS, 80, 107, TITLE_ES)
+
+    def test_fact_with_an_inferred_year_is_left_out_of_the_drafting_input(self):
+        raw = {'sujeto': 'Joe Mixon', 'hecho': 'Fue liberado en marzo de 2026', 'contexto': 'Lesión anterior'}
+        corrected = {'sujeto': 'Joe Mixon', 'hecho': 'Salida de Houston en marzo', 'contexto': 'Lesión anterior'}
+        request = {'texto_en_espanol': 'Mixon salió de Houston el pasado mes de marzo después de una lesión.',
+                   'palabras_objetivo': 10}
+        with patch.object(editorial, 'model_json', return_value={'fichas': [raw, corrected]}) as model:
+            self.assertEqual(editorial.extract_facts(None, ARGS, request), [corrected])
+        self.assertEqual(model.call_count, 1)
+        with patch.object(editorial, 'model_json', return_value={'fichas': [raw]}):
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'fichas contienen cifras'):
+                editorial.extract_facts(None, ARGS, request)
+
+    def test_one_reserve_of_the_same_language_is_used_only_after_a_skipped_original(self):
+        one, two = ('https://www.espn.com.mx/futbol-americano/nota/_/id/12345678/one',
+                    'https://www.espn.com.mx/futbol-americano/nota/_/id/12345679/two')
+        items = [{'url': one, 'title': TITLE_ES, 'language': 'es'}, {'url': two, 'title': TITLE_ES, 'language': 'es'}]
+        body = {'paragraphs': TRANSLATED, 'sourceWords': editorial.word_count(' '.join(TRANSLATED)), 'fingerprint': 'fragment',
+                'title': TITLE_ES, 'language': 'es'}
+        args = SimpleNamespace(pending_only=False, queue_file=None, limit=1, language='es', fallback_on_skipped=True,
+                               model_url=editorial.DEFAULT_MODEL)
+        for status in ('ready', 'unavailable'):
+            site = SimpleNamespace(http=editorial.JsonHTTP(120), pending=lambda: items, original=Mock(side_effect=[{'status':status}, body]),
+                                   publish=Mock())
+            with patch.object(editorial,'summarize',return_value=(DRAFTS,104,TITLE_ES)) as model, redirect_stdout(StringIO()):
+                self.assertEqual(editorial.process(site,args),0)
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(site.original.call_count,2)
+            self.assertEqual(site.publish.call_args.args[0],two)
+        site = SimpleNamespace(http=editorial.JsonHTTP(120), pending=lambda: items, original=Mock(return_value=body), publish=Mock())
+        with patch.object(editorial,'summarize',side_effect=editorial.InvalidDraft('Prueba')), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(editorial.process(site,args),1)
+        self.assertEqual(site.original.call_count,1)
+        site.publish.assert_not_called()
 
     def test_long_article_leaves_editorial_time_for_the_next_item(self):
         clock = [1000]
