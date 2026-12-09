@@ -447,6 +447,40 @@ def normalized_words(text):
     return TOKEN.findall(letters)
 
 
+# A team named in an assertion of affiliation must also occur in the article.
+# The original, rather than an intermediate model translation, is the authority.
+CLUB_NAMES_ES = {
+    'Bears': ('osos',), 'Broncos': (), 'Buccaneers': ('bucaneros',), 'Cardinals': ('cardenales',),
+    'Chargers': ('cargadores',), 'Chiefs': ('jefes',), 'Colts': ('potros',), 'Cowboys': ('vaqueros',),
+    'Dolphins': ('delfines',), 'Eagles': ('aguilas',), 'Falcons': ('halcones',), 'Giants': ('gigantes',),
+    'Jaguars': ('jaguares',), 'Lions': ('leones',), 'Packers': ('empacadores',), 'Panthers': ('panteras',),
+    'Patriots': ('patriotas',), 'Rams': ('carneros',), 'Ravens': ('cuervos',), 'Saints': ('santos',),
+    'Seahawks': ('halcones marinos',), 'Steelers': ('acereros',), 'Texans': ('tejanos',),
+    'Titans': ('titanes',), 'Vikings': ('vikingos',),
+}
+CITY_ES = {'New England': 'nueva inglaterra', 'New Orleans': 'nueva orleans', 'New York': 'nueva york'}
+AFFILIATION = re.compile(r'\b(?:defensa de|ataque de|plantilla de|plantel de|filas de|juega para|juega con|milita en|pertenece a) (?:los |las |el )?')
+
+
+def check_club_affiliations(paragraphs, source, title):
+    evidence = ' ' + ' '.join(normalized_words(title + ' ' + source)) + ' '
+    names = {}
+    for team in NFL_TEAMS:
+        city, nickname = team.rsplit(' ', 1)
+        aliases = [nickname.casefold(), *CLUB_NAMES_ES.get(nickname, ())]
+        # City alone can be the article's reference to its club.
+        references = [*aliases, ' '.join(normalized_words(city)), CITY_ES.get(city, city.casefold())]
+        for alias in [*aliases, ' '.join(normalized_words(team))]:
+            names[alias] = references
+    aliases = sorted(names, key=len, reverse=True)
+    for paragraph in paragraphs:
+        words = ' '.join(normalized_words(paragraph)) + ' '
+        for claim in AFFILIATION.finditer(words):
+            subject = next((alias for alias in aliases if words.startswith(alias + ' ', claim.end())), None)
+            if subject and not any(' ' + ref + ' ' in evidence for ref in names[subject]):
+                raise InvalidDraft('La afiliación a un equipo carece de respaldo en el original.')
+
+
 def clearly_spanish(text):
     words = normalized_words(text)
     spanish = [word for word in words if word in SPANISH_MARKERS]
@@ -1093,7 +1127,11 @@ def summarize(http, args, title, original, source_words, language, published_at=
     paragraphs = []
     for number, (original_chunk, text) in enumerate(chunks, 1):
         paragraphs.extend(model_draft(http, args, title_es, text, original_chunk, word_count(text), number, len(chunks), published_at))
-    return validate(paragraphs, translation, title_es, translated_words, original='\n'.join(original)), translated_words, title_es
+    body = '\n'.join(original)
+    validated = validate(paragraphs, translation, title_es, translated_words, original=body)
+    if getattr(args, 'draft_from_facts', False):
+        check_club_affiliations(validated, body, title)
+    return validated, translated_words, title_es
 
 
 def parse_args():

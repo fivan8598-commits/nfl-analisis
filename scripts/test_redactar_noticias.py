@@ -31,6 +31,13 @@ ARGS = SimpleNamespace(corrections=1)
 
 
 class EditorialTest(unittest.TestCase):
+    def test_an_affiliation_cannot_introduce_a_team_absent_from_the_article(self):
+        summary = ['Wilfork y Harrison, parte de la defensa de los Vikingos, quedaron fuera de la votación.']
+        with self.assertRaisesRegex(editorial.InvalidDraft, 'afiliación'):
+            editorial.check_club_affiliations(summary, 'Neither Rodney Harrison nor Vince Wilfork advanced.', 'Hall of Fame')
+        editorial.check_club_affiliations(['Sigue en la defensa de los Vikingos.'], 'Minnesota Vikings confirmed his role.', 'Roster')
+        editorial.check_club_affiliations(['Juega para los Acereros.'], 'Pittsburgh confirmó la contratación.', 'Fichaje')
+
     def test_full_attribution_can_stay_in_an_intermediate_fact(self):
         context = 'El club tomará una decisión tras revisar las pruebas del jugador y su evolución durante los dos entrenamientos anteriores al partido.'
         fact = {'sujeto': 'El club', 'hecho': 'Reevaluación del receptor', 'contexto': context}
