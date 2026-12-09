@@ -1,0 +1,49 @@
+name: Pulso de Niftl solo NFL
+
+on:
+  workflow_dispatch:
+    inputs:
+      ventana:
+        description: Cubrir la ventana en vivo con el runner propio configurado
+        type: boolean
+        default: false
+  schedule:
+    - cron: '2-59/5 * * * *'
+
+permissions: {}
+concurrency:
+  group: niftl-minute-solo-nfl
+  cancel-in-progress: false
+
+jobs:
+  pulso:
+    if: github.ref == 'refs/heads/main' && (vars.NIFTL_MINUTO_RUNNER != 'enabled' || (github.event_name == 'workflow_dispatch' && !inputs.ventana))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_TARGET: solo-nfl
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Consultar el estado y revisar una vez si hace falta
+        run: node refresh-minute.mjs
+
+  ventana:
+    if: github.ref == 'refs/heads/main' && vars.NIFTL_MINUTO_RUNNER == 'enabled' && (github.event_name == 'schedule' || inputs.ventana)
+    runs-on: [self-hosted, linux, niftl-minute]
+    timeout-minutes: 108
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_TARGET: solo-nfl
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Revisar durante la ventana del partido
+        run: node refresh-minute.mjs --ventana-en-vivo

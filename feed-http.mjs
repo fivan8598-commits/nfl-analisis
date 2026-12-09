@@ -160,3 +160,20 @@ export function createPicksReporter(options) {
     status:()=>pickRequest('/api/interno/estado-picks','GET',12_000),
   };
 }
+
+export function createMinuteClient(options) {
+  const origin=siteOrigin(options);
+  if (origin!==sites['solo-nfl']) throw new Error('El pulso de un minuto requiere el destino solo NFL.');
+  const requestSite=createSiteRequest(options);
+  const url=new URL('/api/interno/minuto',origin);
+  async function readMinute(method,timeout) {
+    const reply=await requestSite(url,{method,timeout,noCache:true});
+    const status=reply.status;
+    if (![200,202].includes(status) || !/^application\/json(?:\s*;|\s*$)/i.test(reply.headers.get('Content-Type')||'')) {
+      await reply.body?.cancel();
+      return {status,body:null};
+    }
+    return {status,body:await json(reply,100_000)};
+  }
+  return {status:()=>readMinute('GET',8_000),refresh:()=>readMinute('POST',48_000)};
+}

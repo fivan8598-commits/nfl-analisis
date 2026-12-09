@@ -24,6 +24,14 @@ El job «Revisar y comprobar picks de Niftl solo NFL» usa OIDC de `noticias.yml
 
 Cada origen conserva sus propios cortes y resultados. La base de temporada y el histórico del Excel tienen un proceso de publicación separado. Estos jobs refrescan las fuentes deportivas y los picks sobre la base que tenga cada sitio.
 
+## Pulso de Niftl solo NFL
+
+`niftl-minuto.yml` hace una lectura de estado por ejecución y envía un POST si el sitio solicita revisión o conserva un corte parcial. La autenticación usa OIDC de este workflow en `main` con audiencia `niftl-feed-refresh` para `/api/interno/minuto`. GitHub Actions acepta un cron de cinco minutos y puede demorar o saltar disparos. El log mide las respuestas efectivas del sitio.
+
+El runner alojado hace una sola pasada. Para sostener un sondeo por minuto mientras haya partido activo o inicio previsto en los próximos diez minutos, el operador puede registrar un runner propio con Node.js 22 o superior y las etiquetas `self-hosted`, `linux` y `niftl-minute`, y fijar la variable del repositorio `NIFTL_MINUTO_RUNNER=enabled`. Con ese runner, el sondeo termina al cerrar la ventana o a los 105 minutos. Una ejecución simultánea se queda en cola y puede tomar el relevo. El pulso atiende todos los cruces en una sola revisión y mantiene el trabajo de noticias y Tribuna en sus flujos existentes.
+
+El despacho manual de `niftl-minuto.yml` ejecuta una pasada por defecto. La opción `ventana` usa el runner propio cuando está habilitado.
+
 ## Ejecución
 
 Coloca estos archivos en `main`, la rama predeterminada, después de publicar la versión de Niftl solo NFL que autoriza las dos rutas del informe. En **Actions**, abre **Actualizar Niftl** y selecciona el destino **solo-nfl** en **Run workflow**. Luego ejecuta **Actualizar noticias de Niftl** con el mismo destino y consulta el resumen del job de picks. También puedes usar `gh` con permiso para despachar Actions.
@@ -33,7 +41,7 @@ gh workflow run niftl-refresh.yml --ref main -f destino=solo-nfl
 gh workflow run noticias.yml --ref main -f destino=solo-nfl
 ```
 
-La opción manual predeterminada es **tribuna**. Los resúmenes admiten **solo-nfl** para consultar su cola o publicar una edición manual en ese sitio.
+La opción manual predeterminada es **tribuna**. Los resúmenes admiten **solo-nfl** para consultar su cola o publicar ediciones manuales en ese sitio. El campo `editorial` acepta un objeto o una lista de hasta tres ediciones con URLs distintas. Cada una se coteja con la huella del original y se verifica tras guardarse.
 
 ```sh
 node --test
