@@ -47,16 +47,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sitio: ${{ fromJSON(github.event_name == 'schedule' && '["tribuna","solo-nfl"]' || (inputs.destino == 'solo-nfl' && '["solo-nfl"]' || '["tribuna"]')) }}
+        destino: ${{ fromJSON(github.event_name == 'schedule' && '["tribuna","solo-nfl-es","solo-nfl-en"]' || (inputs.destino == 'solo-nfl' && '["solo-nfl-es","solo-nfl-en"]' || '["tribuna"]')) }}
     concurrency:
-      group: ${{ matrix.sitio == 'solo-nfl' && 'niftl-news-summaries-solo-nfl' || 'niftl-news-summaries' }}
+      group: ${{ matrix.destino == 'tribuna' && 'niftl-news-summaries' || format('niftl-news-summaries-{0}', matrix.destino) }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
-      NIFTL_URL: ${{ matrix.sitio == 'solo-nfl' && 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site' || 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site' }}
-      NIFTL_EDITORIAL_TARGET: ${{ matrix.sitio }}
+      NIFTL_URL: ${{ matrix.destino == 'tribuna' && 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site' || 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site' }}
+      NIFTL_EDITORIAL_LANGUAGE: ${{ matrix.destino == 'solo-nfl-es' && 'es' || matrix.destino == 'solo-nfl-en' && 'en' || '' }}
+      NIFTL_EDITORIAL_LIMIT: ${{ matrix.destino == 'tribuna' && '2' || '1' }}
       LLAMA_VERSION: b12732
       LLAMA_SHA256: bf402879b3c22200f758adc64de3a457c2cb57d179ba1bfe2d66143fb23cb897
       # Derivado Apache-2.0 de Qwen/Qwen3-4B-Instruct-2507, cuantizado por Unsloth.
@@ -73,7 +74,11 @@ jobs:
         shell: bash
         run: |
           python3 -B -m unittest discover -s scripts
-          count=$(python3 scripts/redactar_noticias.py --pending-only --limit 2 --queue-file "$RUNNER_TEMP/niftl-queue.json")
+          language=()
+          if [[ -n "$NIFTL_EDITORIAL_LANGUAGE" ]]; then
+            language=(--language "$NIFTL_EDITORIAL_LANGUAGE")
+          fi
+          count=$(python3 scripts/redactar_noticias.py --pending-only --limit "$NIFTL_EDITORIAL_LIMIT" --queue-file "$RUNNER_TEMP/niftl-queue.json" "${language[@]}")
           [[ "$count" =~ ^[0-9]+$ ]]
           printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
           printf 'Noticias pendientes: %s\n' "$count"
@@ -148,8 +153,8 @@ jobs:
             sleep 1
           done
           editorial_options=()
-          if [[ "$NIFTL_EDITORIAL_TARGET" == solo-nfl ]]; then
-            editorial_options=(--rewrite-sentences --verify-publication)
+          if [[ -n "$NIFTL_EDITORIAL_LANGUAGE" ]]; then
+            editorial_options=(--draft-from-facts --rewrite-sentences --verify-publication)
           fi
-          python3 scripts/redactar_noticias.py --queue-file "$RUNNER_TEMP/niftl-queue.json" --limit 2 \
+          python3 scripts/redactar_noticias.py --queue-file "$RUNNER_TEMP/niftl-queue.json" --limit "$NIFTL_EDITORIAL_LIMIT" \
             --model-url "$local_url/v1/chat/completions" --model-timeout 195 --budget-seconds 800 "${editorial_options[@]}"

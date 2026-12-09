@@ -31,6 +31,49 @@ ARGS = SimpleNamespace(corrections=1)
 
 
 class EditorialTest(unittest.TestCase):
+    def test_facts_are_extracted_after_translation_and_the_draft_cannot_see_the_body(self):
+        facts = [{'sujeto': 'El entrenador', 'hecho': 'Ausencia prevista del receptor',
+                  'contexto': 'Lesión de tobillo. Reevaluación tras el partido.'}]
+        calls = []
+        args = SimpleNamespace(corrections=1, draft_from_facts=True)
+
+        def model(http, args, stage, system, data, max_tokens, **opts):
+            calls.append(stage)
+            if stage == 'Extracción de hechos':
+                self.assertEqual(data['texto_en_espanol'], TRANSLATED[0])
+                self.assertNotIn('texto_original', data)
+                self.assertEqual(opts['schema']['required'], ['fichas'])
+                return {'fichas': facts}
+            if stage == 'Modelo local':
+                self.assertEqual(data['fichas'], facts)
+                self.assertNotIn('texto_en_espanol', data)
+                self.assertNotIn('texto_original', data)
+                return {'paragraphs': [DRAFTS[0]]}
+            self.assertEqual(data['texto_original'], ORIGINAL[0])
+            return {'verdict': 'ok'}
+
+        with patch.object(editorial, 'model_json', model):
+            actual = editorial.model_draft(None, args, TITLE_ES, TRANSLATED[0], ORIGINAL[0],
+                                           len(TRANSLATED[0].split()), 1, 1, None)
+        self.assertEqual(actual, [DRAFTS[0]])
+        self.assertEqual(calls, ['Extracción de hechos', 'Modelo local', 'Revisión editorial'])
+
+    def test_invalid_fact_is_rejected_before_drafting(self):
+        args = SimpleNamespace(corrections=1, draft_from_facts=True)
+        with patch.object(editorial, 'model_json', return_value={'fichas': [{'sujeto': 'Entrenador', 'hecho': ' '}]}) as model:
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'ficha incompleta'):
+                editorial.model_draft(None, args, TITLE_ES, TRANSLATED[0], ORIGINAL[0],
+                                      len(TRANSLATED[0].split()), 1, 1, None)
+        self.assertEqual(model.call_count, 1)
+
+    def test_language_queues_take_distinct_sources_and_leave_other_sites_unchanged(self):
+        english = {'url': 'https://www.espn.com/nfl/story/_/id/12345678/one', 'title': TITLE}
+        spanish = {'url': 'https://espndeportes.espn.com/futbol-americano/nfl/nota/_/id/12345679/uno', 'title': TITLE_ES}
+        entries = [english, spanish]
+        self.assertEqual(editorial.select_queue(entries, 1, 'es'), [spanish])
+        self.assertEqual(editorial.select_queue(entries, 1, 'en'), [english])
+        self.assertEqual(editorial.select_queue(entries, 2), [spanish, english])
+
     def test_completes_all_translation_before_the_draft_and_measures_spanish(self):
         calls = []
         translations = iter([{'paragraphs': [{'id': 1, 'text': TRANSLATED[0]}], 'titleEs': TITLE_ES},
