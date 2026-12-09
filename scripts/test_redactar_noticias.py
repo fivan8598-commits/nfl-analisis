@@ -173,6 +173,21 @@ class EditorialTest(unittest.TestCase):
                 editorial.extract_facts(None, ARGS, request)
         self.assertEqual(model.call_count, 1)
 
+    def test_fact_extraction_retries_truncated_large_output_with_a_smaller_schema(self):
+        fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión',
+                'contexto': 'Comunicado del entrenador'}
+        request = {'texto_en_espanol': TRANSLATED[0], 'palabras_objetivo': 294}
+        truncated = editorial.InvalidDraft('Extracción de hechos: el modelo agotó el espacio antes de cerrar el JSON.')
+        with patch.object(editorial, 'model_json', side_effect=[truncated, {'fichas': [fact]}]) as model:
+            self.assertEqual(editorial.extract_facts(None, ARGS, request), [fact])
+        first, retry = model.call_args_list
+        self.assertEqual(first.args[4]['cantidad_maxima'], 15)
+        self.assertEqual(first.kwargs['schema']['properties']['fichas']['maxItems'], 15)
+        self.assertEqual(retry.args[2], 'Extracción de hechos (reintento)')
+        self.assertEqual(retry.args[4]['cantidad_maxima'], 8)
+        self.assertEqual(retry.kwargs['schema']['properties']['fichas']['maxItems'], 8)
+        self.assertLess(retry.args[5], first.args[5])
+
     def test_short_fact_based_draft_gets_targeted_nonliteral_expansion_and_review(self):
         fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión', 'contexto': 'Comunicado del entrenador'}
         first = next(editorial.draft_sentences(DRAFTS[0]))
