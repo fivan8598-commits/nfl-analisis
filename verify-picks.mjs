@@ -11,11 +11,12 @@ const provenanceLabels = {published:'Publicación',reconstructed:'Reconstrucció
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const localDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Cancun',year:'numeric',month:'2-digit',day:'2-digit'});
 const evaluationCounts=['publishedEditions','verifiedEditions','excludedEditions','uniqueProps','decided','void','pending','modelForecasts','comparablePrices','noVigPairs'];
+const auditCounts=['legacyEditions','legacyDigests','noPickEditions','duplicateProps','excludedProps','games'];
 const groupCounts=['props','decided','win','loss','void','pending'];
 const statuses=new Set(['descriptive','insufficient-sample']);
 const sections={verified:'Verificados','higher-risk':'Mayor riesgo'};
 const measures={
-  model:{mean:[0,1],brier:[0,1]},
+  model:{mean:[0,1],hitRate:[0,1],brier:[0,1]},
   price:{meanBreakEven:[0,1],hitRate:[0,1],edge:[-1,1],flatUnitRoi:[-1,Infinity]},
   noVig:{marketBrier:[0,1],modelBrier:[0,1],meanMarket:[0,1]},
 };
@@ -67,9 +68,13 @@ function evaluationOf(value,checkedAt) {
     method?.edition!=='first-published-per-prop-and-section'||method.probability!=='conditional-on-decision'||
     !count(method.minimumSample)||method.minimumSample<1||!Array.isArray(groups)||groups.length>150)
     throw new Error('El informe de evaluación no tiene un formato compatible.');
+  const extraCounts=auditCounts.filter(key=>Object.hasOwn(value.coverage||{},key));
+  const methodDetails=Object.entries({
+    price:'archived-same-condition',noVig:'same-book-line-and-snapshot',scope:'archive-window',inference:'descriptive-only',
+  }).filter(([name,expected])=>method[name]===expected);
   return {version,asOf:new Date(stamp).toISOString(),window:{from:window.from,through:window.through,archiveDays:window.archiveDays,hasEarlier:window.hasEarlier},
-    method:{edition:method.edition,probability:method.probability,minimumSample:method.minimumSample},
-    coverage:metricsOf(value.coverage,evaluationCounts),
+    method:{edition:method.edition,probability:method.probability,minimumSample:method.minimumSample,...Object.fromEntries(methodDetails)},
+    coverage:metricsOf(value.coverage,[...evaluationCounts,...extraCounts]),
     groups:groups.map(row=>{
       if(!row||!Object.hasOwn(sections,row.section)||!(row.market===null||typeof row.market==='string'&&/^[a-z][a-z0-9_]{0,29}$/i.test(row.market))||
         !statuses.has(row.status))throw new Error('El informe de evaluación trae un grupo inválido.');
@@ -117,14 +122,15 @@ export async function verifyProductionPicks({client=createPicksReporter(),clock=
 function evaluationLines(evaluation) {
   const heading=['','#### Evaluación de picks publicados',''];
   if (!evaluation) return [...heading,'No hay una evaluación disponible en el corte confirmado.'];
-  const {coverage,window,method,groups,asOf}=evaluation;
+  const {coverage,window,method,asOf}=evaluation;
+  const groups=evaluation.groups.filter(group=>group.props>0);
   const pct=value=>value==null?'—':percent.format(value);
   const decimal=value=>value==null?'—':brier.format(value);
   const lines=[...heading,
     '- Corte de la evaluación '+asOf+' (UTC).',
     '- Ventana del archivo '+(window.from&&window.through?window.from+' a '+window.through:'sin días con registros')+
       (window.hasEarlier?' · hay días anteriores fuera de esta revisión.':'.'),
-    '- '+coverage.uniqueProps+' selecciones únicas · '+coverage.decided+' con decisión · '+coverage.void+' nulas · '+coverage.pending+' pendientes.',
+    '- '+coverage.uniqueProps+' selecciones únicas'+(coverage.games!=null?' en '+coverage.games+' partidos':'')+' · '+coverage.decided+' con decisión · '+coverage.void+' nulas · '+coverage.pending+' pendientes.',
     '- '+coverage.modelForecasts+' con probabilidad del modelo · '+coverage.comparablePrices+' con cuota comparable · '+coverage.noVigPairs+' con ambos lados del mercado.',
     '- Umbral de lectura descriptiva, '+method.minimumSample+' observaciones por indicador. Los nulos quedan fuera de los porcentajes de acierto.'];
   if (!coverage.decided) lines.push('','Aún no hay una muestra de selecciones con resultado para evaluar. Se conserva el corte de la revisión.');
@@ -140,6 +146,7 @@ function evaluationLines(evaluation) {
       ' | '+samplesFor(pct(price.meanBreakEven),price.n)+' | '+samplesFor(pct(price.flatUnitRoi),price.n)+
       ' | '+samplesFor(decimal(noVig.marketBrier)+' / '+decimal(noVig.modelBrier),noVig.n)+' |');
   }
+  lines.push('','Un Brier menor indica menor error. El retorno supone una unidad por selección con cuota verificada.');
   return lines;
 }
 
