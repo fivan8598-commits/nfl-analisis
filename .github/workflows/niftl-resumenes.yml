@@ -12,14 +12,45 @@ on:
         description: JSON de una edición o lista de hasta tres ediciones en español con huellas del original
         type: string
         required: false
+      leer_edicion:
+        description: URL canónica de una edición en español ya publicada en solo-nfl (sólo lectura)
+        type: string
+        required: false
+      certificado_lectura:
+        description: Certificado público X.509 PEM del propietario para descargar la edición cifrada
+        type: string
+        required: false
   schedule:
     - cron: '1-59/10 * * * *'
 
 permissions: {}
 
 jobs:
+  leer-edicion:
+    if: github.event_name == 'workflow_dispatch' && (inputs.leer_edicion != '' || inputs.certificado_lectura != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_URL: https://niftl-solo-nfl.lissomegardenia2.chatgpt.site
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Consultar una edición publicada
+        run: python3 -B scripts/leer_edicion.py
+      - name: Entregar la edición cifrada
+        if: inputs.certificado_lectura != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: niftl-edicion-cifrada
+          path: ${{ runner.temp }}/niftl-edicion.cms
+          if-no-files-found: error
+
   publicar-editorial:
-    if: github.event_name == 'workflow_dispatch' && inputs.editorial != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.leer_edicion == '' && inputs.certificado_lectura == '' && inputs.editorial != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     concurrency:
@@ -41,7 +72,7 @@ jobs:
           python3 -B scripts/publicar_editorial.py
 
   redactar:
-    if: github.event_name == 'schedule' || inputs.editorial == ''
+    if: github.event_name == 'schedule' || (inputs.leer_edicion == '' && inputs.certificado_lectura == '' && inputs.editorial == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     strategy:
@@ -154,7 +185,7 @@ jobs:
           done
           editorial_options=()
           if [[ -n "$NIFTL_EDITORIAL_LANGUAGE" ]]; then
-            editorial_options=(--draft-from-facts --rewrite-sentences --verify-publication --fallback-on-skipped)
+            editorial_options=(--draft-from-facts --rewrite-sentences --verify-publication --read-summary --fallback-on-skipped)
           fi
           python3 scripts/redactar_noticias.py --queue-file "$RUNNER_TEMP/niftl-queue.json" --limit "$NIFTL_EDITORIAL_LIMIT" \
             --model-url "$local_url/v1/chat/completions" --model-timeout 195 --budget-seconds 800 "${editorial_options[@]}"

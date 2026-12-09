@@ -15,10 +15,11 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 AUDIENCE = 'niftl-news-summaries'
+SOLO_NFL = 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site'
 DEFAULT_MODEL = 'http://127.0.0.1:8080/v1/chat/completions'
 CHUNK_CHARS = 4600
 TRANSLATION_CHARS = 1450
@@ -199,6 +200,30 @@ def trusted_url(raw, local_only=False):
     return parts
 
 
+def news_article_identity(url):
+    if (not isinstance(url, str) or not 1 <= len(url) <= 1800 or any(char in url for char in ('\\', '#', '?'))
+            or any(ord(char) <= 32 or 127 <= ord(char) <= 159 for char in url)):
+        raise ValueError('Indica la URL HTTPS canónica de una noticia NFL admitida.')
+    parts = trusted_url(url)
+    # Keep only recognized public news addresses. The address is a lookup key, never the HTTP destination.
+    segments = [unquote(segment, errors='strict') for segment in parts.path.split('/') if segment]
+    if (parts.scheme != 'https' or parts.port is not None or any(
+            segment in {'.', '..'} or '/' in segment or '\\' in segment
+            or any(ord(char) <= 32 or 127 <= ord(char) <= 159 for char in segment) for segment in segments)):
+        raise ValueError('Indica la URL HTTPS canónica de una noticia NFL admitida.')
+    host, path = parts.hostname, parts.path
+    if host in {'espn.com','www.espn.com','espn.com.mx','www.espn.com.mx','espndeportes.espn.com'}:
+        match = re.fullmatch(r'/(?:nfl|futbol-americano|espn/betting)/(?:story|nota)/_/id/([0-9]{4,12})(?:/[^/]+)?/?', path, re.I)
+        if match:
+            language = 'es' if host.endswith('.mx') or host == 'espndeportes.espn.com' else 'en'
+            return ('espn', language, match[1])
+    if host in {'as.com','us.as.com','mexico.as.com'} and re.fullmatch(r'/(?:us/|mexico/)?nfl/[^/]+/?',path,re.I):
+        return ('as', 'es', segments[-1])
+    if host in {'nfl.com','www.nfl.com'} and re.fullmatch(r'/(?:mundo/noticias|news)/[^/]+/?',path,re.I):
+        return ('nfl', 'es' if path.startswith('/mundo/noticias/') else 'en', segments[-1])
+    raise ValueError('Indica la URL HTTPS canónica de una noticia NFL admitida.')
+
+
 def valid_bearer(value):
     return isinstance(value, str) and bool(value) and all(33 <= ord(char) <= 126 for char in value)
 
@@ -229,7 +254,8 @@ class JsonHTTP:
         finally:
             self.deadline = deadline
 
-    def request(self, stage, url, *, method='GET', bearer=None, payload=None, timeout=20, retries=2, local=False):
+    def request(self, stage, url, *, method='GET', bearer=None, payload=None, timeout=20, retries=2, local=False,
+                expected_status=None):
         headers = {'Accept': 'application/json', 'User-Agent': 'NIFTL-News/1.0 (+https://github.com/fivan8598-commits/nfl-analisis)'}
         if bearer is not None:
             if not valid_bearer(bearer):
@@ -245,6 +271,8 @@ class JsonHTTP:
             try:
                 req = Request(url, data=data, headers=headers, method=method)
                 with opener.open(req, timeout=min(timeout, remaining)) as response:
+                    if expected_status is not None and response.status != expected_status:
+                        raise RequestFailure(stage, f'HTTP {response.status}', response.status)
                     data_read = response.read(MAX_RESPONSE + 1)
                 if len(data_read) > MAX_RESPONSE:
                     raise RequestFailure(stage, 'respuesta JSON demasiado extensa')
@@ -312,15 +340,18 @@ class SiteAPI:
             self.expires = token_expiry(token)
         return self.token
 
-    def request(self, path, *, method='GET', params=None, payload=None):
+    def request(self, path, *, method='GET', params=None, payload=None, expected_status=None):
         url = self.root + path + ('?' + urlencode(params) if params else '')
         token = self.bearer()
+        options = {'method': method, 'payload': payload}
+        if expected_status is not None:
+            options['expected_status'] = expected_status
         try:
-            return self.http.request(path, url, method=method, payload=payload, bearer=token)
+            return self.http.request(path, url, bearer=token, **options)
         except RequestFailure as error:
             if error.status not in {401, 403} or self.fixture_token:
                 raise
-            return self.http.request(path, url, method=method, payload=payload, bearer=self.bearer(refresh=True))
+            return self.http.request(path, url, bearer=self.bearer(refresh=True), **options)
 
     def pending(self):
         response = self.request('/api/noticias/resumenes/cola')
@@ -330,6 +361,21 @@ class SiteAPI:
 
     def original(self, article_url):
         return self.request('/api/noticias/resumenes/original', params={'url': article_url})
+
+    def read_summary(self, article_url):
+        if self.root != SOLO_NFL:
+            raise ValueError('La lectura de ediciones publicadas requiere el destino solo-nfl.')
+        requested = news_article_identity(article_url)
+        result = self.request('/api/noticias/resumen', params={'url': article_url}, expected_status=200)
+        if not isinstance(result, dict) or result.get('status') != 'ready' or result.get('language') != 'es':
+            raise RequestFailure('Edición publicada', 'no hay un resumen en español listo para esta noticia')
+        try:
+            source_matches = news_article_identity(result.get('sourceUrl')) == requested
+        except ValueError:
+            source_matches = False
+        if not source_matches:
+            raise RequestFailure('Edición publicada', 'la fuente corresponde a otra noticia o es inválida')
+        return result
 
     def publish(self, article_url, paragraphs, source_words, translated_words, title_es, fingerprint):
         payload = {'paragraphs': paragraphs, 'sourceWords': source_words, 'translatedWords': translated_words,
@@ -1150,19 +1196,32 @@ def parse_args():
     parser.add_argument('--rewrite-sentences', action='store_true', help='Corrige solo las oraciones con pasajes literales.')
     parser.add_argument('--draft-from-facts', action='store_true', help='Redacta a partir de fichas de hechos sin exponer el texto literal.')
     parser.add_argument('--verify-publication', action='store_true', help='Comprueba recuentos y lectura de retorno.')
+    parser.add_argument('--read-summary', action='store_true', help='Coteja la lectura de retorno con la edición española publicada.')
     args = parser.parse_args()
     if args.limit < 1 or not math.isfinite(args.model_timeout) or args.model_timeout <= 0:
         parser.error('Indica un límite positivo de artículos y tiempo del modelo.')
     if not math.isfinite(args.budget_seconds) or args.budget_seconds <= 0:
         parser.error('El presupuesto de tiempo debe ser positivo.')
+    if args.read_summary and not args.verify_publication:
+        parser.error('--read-summary requiere --verify-publication.')
     return args
 
 
-def confirm_summary(site, url, published, paragraphs, words, translated_words, title_es):
+def confirm_summary(site, url, published, paragraphs, words, translated_words, title_es, *, read_summary=False):
     expected = {'status': 'ready', 'language': 'es', 'paragraphs': paragraphs, 'sourceWords': words,
                 'titleEs': title_es, 'translatedWords': translated_words, 'summaryWords': word_count(' '.join(paragraphs))}
-    if any(published.get(key) != value for key, value in expected.items()) or not publication_context(published.get('summarizedAt')):
+    if (not isinstance(published, dict) or any(published.get(key) != value for key, value in expected.items())
+            or not publication_context(published.get('summarizedAt'))):
         raise RequestFailure('Publicación', 'la edición devuelta por el sitio difiere de la enviada')
+    if read_summary:
+        metadata = ('sourceUrl', 'source', 'sourceLanguage', 'publishedAt', 'summarizedAt')
+        if not all(isinstance(published.get(key), str) and published[key].strip() for key in ('sourceUrl', 'source')):
+            raise RequestFailure('Publicación', 'la edición devuelta carece de una fuente verificable')
+        saved = site.read_summary(url)
+        if (not isinstance(saved, dict) or any(saved.get(key) != value for key, value in expected.items())
+                or any(saved.get(key) != published.get(key) for key in metadata)):
+            raise RequestFailure('Lectura de retorno', 'la edición publicada difiere de la que se guardó')
+        return
     saved = site.original(url)
     if not isinstance(saved, dict) or saved.get('status') != 'ready':
         raise RequestFailure('Lectura de retorno', 'el sitio no confirmó la edición guardada')
@@ -1211,7 +1270,8 @@ def process(site, args):
                 raise InvalidDraft('El resumen no tiene suficiente texto en español verificable.')
             written = site.publish(item['url'], paragraphs, words, translated_words, title_es, fingerprint)
             if require_readback:
-                confirm_summary(site, item['url'], written, paragraphs, words, translated_words, title_es)
+                confirm_summary(site, item['url'], written, paragraphs, words, translated_words, title_es,
+                                read_summary=getattr(args, 'read_summary', False))
             published += 1
             print(f'Artículo {index}: resumen publicado ({word_count(" ".join(paragraphs))} de {translated_words} palabras en español).')
         except StopWork:
