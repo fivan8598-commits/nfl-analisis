@@ -107,7 +107,9 @@ SENTENCE_RESERVE = (
 )
 CONTINUITY = (
     ' Comprueba también que los sujetos, pronombres y transiciones se entiendan con este borrador completo, '
-    'y que el texto cubra el acontecimiento central sin reiterarlo como relleno.'
+    'y que el texto cubra el acontecimiento central sin reiterarlo como relleno. Corrige como máximo tres '
+    'oraciones localizadas. Cita únicamente el tramo exacto imprescindible, de hasta 120 caracteres. '
+    'Si el borrador necesita más correcciones o no puedes respaldarlo con un tramo breve, responde reject.'
 )
 FACT_FIELDS = ('sujeto', 'hecho', 'contexto')
 REWRITE = (
@@ -855,6 +857,16 @@ def spanish_article(http, args, title, original, language):
     return text, title_es
 
 
+def editorial_schema(confirm):
+    verdicts = ['ok', 'reject'] if confirm else ['ok', 'reject', 'fix']
+    properties = {'verdict': {'enum': verdicts}}
+    if not confirm:
+        fields = {'id': {'type': 'integer'}, 'evidence': {'type': 'string', 'maxLength': 120}, 'text': {'type': 'string'}}
+        properties['edits'] = {'type': 'array', 'maxItems': 3, 'items': {'type': 'object',
+                               'properties': fields, 'required': list(fields), 'additionalProperties': False}}
+    return {'type': 'object', 'properties': properties, 'required': ['verdict'], 'additionalProperties': False}
+
+
 def review_fragment(http, args, paragraphs, request, *, confirm=False):
     sentences = [(index, sentence) for index, paragraph in enumerate(paragraphs)
                  for sentence in draft_sentences(paragraph)]
@@ -866,8 +878,11 @@ def review_fragment(http, args, paragraphs, request, *, confirm=False):
     data['oraciones'] = [{'id': index, 'text': sentence} for index, (_, sentence) in enumerate(sentences, 1)]
     if confirm:
         data['modo'] = 'solo_dictamen'
-    system = EDITOR + CONTINUITY if request.get('comprueba_continuidad') else EDITOR
-    decision = model_json(http, args, 'Revisión editorial', system, data, 42 if confirm else 440, review=True)
+    continuity = request.get('comprueba_continuidad')
+    system = EDITOR + CONTINUITY if continuity else EDITOR
+    limit = 42 if confirm else 510 if continuity else 440
+    decision = model_json(http, args, 'Revisión editorial', system, data, limit, review=True,
+                          schema=editorial_schema(confirm) if continuity else None)
     verdict, edits = decision.get('verdict'), decision.get('edits')
     if verdict == 'ok' and (edits is None or edits == []):
         return paragraphs
@@ -986,9 +1001,9 @@ def clean_facts(facts):
     cleaned = []
     for fact in facts:
         if not isinstance(fact, dict) or set(fact) != set(FACT_FIELDS) or any(
-            not isinstance(value, str) or PLAIN_LINE.search(value) or word_count(value) > 18 for value in fact.values()
+            not isinstance(value, str) or PLAIN_LINE.search(value) for value in fact.values()
         ):
-            raise InvalidDraft('La extracción devolvió una ficha incompleta o demasiado extensa.')
+            raise InvalidDraft('La extracción devolvió una ficha incompleta o con campos inválidos.')
         fields = {field: fact[field].strip() for field in FACT_FIELDS}
         if not fields['sujeto'] or not fields['hecho']:
             raise InvalidDraft('La extracción devolvió un hecho sin sujeto o sin acción.')

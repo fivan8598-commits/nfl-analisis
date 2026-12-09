@@ -31,6 +31,12 @@ ARGS = SimpleNamespace(corrections=1)
 
 
 class EditorialTest(unittest.TestCase):
+    def test_full_attribution_can_stay_in_an_intermediate_fact(self):
+        context = 'El club tomará una decisión tras revisar las pruebas del jugador y su evolución durante los dos entrenamientos anteriores al partido.'
+        fact = {'sujeto': 'El club', 'hecho': 'Reevaluación del receptor', 'contexto': context}
+        self.assertGreater(len(context.split()), 18)
+        self.assertEqual(editorial.clean_facts([fact]), [fact])
+
     def test_facts_are_extracted_after_translation_and_the_draft_cannot_see_the_body(self):
         facts = [{'sujeto': 'El entrenador', 'hecho': 'Ausencia prevista del receptor',
                   'contexto': 'Lesión de tobillo. Reevaluación tras el partido.'}]
@@ -148,6 +154,9 @@ class EditorialTest(unittest.TestCase):
                 editorial.review_fragment(None, ARGS, result, {'texto_original': ORIGINAL[0], 'comprueba_continuidad': True})
         self.assertEqual(model.call_args.args[4]['texto_original'], ORIGINAL[0])
         self.assertIn('transiciones', model.call_args.args[3])
+        schema = model.call_args.kwargs['schema']['properties']
+        self.assertEqual(schema['edits']['maxItems'], 3)
+        self.assertEqual(schema['edits']['items']['properties']['evidence']['maxLength'], 120)
 
     def test_language_queues_take_distinct_sources_and_leave_other_sites_unchanged(self):
         english = {'url': 'https://www.espn.com/nfl/story/_/id/12345678/one', 'title': TITLE}
