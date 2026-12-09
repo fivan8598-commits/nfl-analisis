@@ -9,7 +9,7 @@ on:
         options: [tribuna, solo-nfl]
         default: tribuna
       editorial:
-        description: JSON de una edición en español con huella del original
+        description: JSON de una edición o lista de hasta tres ediciones en español con huellas del original
         type: string
         required: false
   schedule:
@@ -21,7 +21,7 @@ jobs:
   publicar-editorial:
     if: github.event_name == 'workflow_dispatch' && inputs.editorial != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
     concurrency:
       group: ${{ inputs.destino == 'solo-nfl' && 'niftl-news-editorial-solo-nfl' || 'niftl-news-editorial' }}
       cancel-in-progress: false
@@ -34,8 +34,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Verificar, publicar y volver a consultar una edición
-        timeout-minutes: 1
+      - name: Verificar, publicar y volver a consultar las ediciones
+        timeout-minutes: 2
         run: |
           python3 -B -m unittest discover -s scripts
           python3 -B scripts/publicar_editorial.py
@@ -56,6 +56,7 @@ jobs:
       id-token: write
     env:
       NIFTL_URL: ${{ matrix.sitio == 'solo-nfl' && 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site' || 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site' }}
+      NIFTL_EDITORIAL_TARGET: ${{ matrix.sitio }}
       LLAMA_VERSION: b12732
       LLAMA_SHA256: bf402879b3c22200f758adc64de3a457c2cb57d179ba1bfe2d66143fb23cb897
       # Derivado Apache-2.0 de Qwen/Qwen3-4B-Instruct-2507, cuantizado por Unsloth.
@@ -146,5 +147,9 @@ jobs:
             fi
             sleep 1
           done
+          editorial_options=()
+          if [[ "$NIFTL_EDITORIAL_TARGET" == solo-nfl ]]; then
+            editorial_options=(--rewrite-sentences --verify-publication)
+          fi
           python3 scripts/redactar_noticias.py --queue-file "$RUNNER_TEMP/niftl-queue.json" --limit 2 \
-            --model-url "$local_url/v1/chat/completions" --model-timeout 195 --budget-seconds 800
+            --model-url "$local_url/v1/chat/completions" --model-timeout 195 --budget-seconds 800 "${editorial_options[@]}"

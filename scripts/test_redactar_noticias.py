@@ -230,6 +230,40 @@ class EditorialTest(unittest.TestCase):
         with self.assertRaises(editorial.LiteralDraft):
             editorial.validate([source.replace('documentados', 'docu\u0301mentados')], source, TITLE_ES, 20)
 
+    def test_rewrites_only_copied_sentences_without_repeating_source_in_prompt(self):
+        first, second = tuple(editorial.draft_sentences(DRAFTS[0]))
+        copied = next(editorial.draft_sentences(TRANSLATED[0]))
+        calls = []
+        args = SimpleNamespace(corrections=1, rewrite_sentences=True)
+
+        def model(http, args, stage, system, data, max_tokens, **opts):
+            calls.append(stage)
+            if stage == 'Modelo local':
+                return {'paragraphs': [f'{copied} {second}']}
+            if stage == 'Reescritura de oraciones':
+                self.assertNotIn('texto_en_espanol', data)
+                self.assertNotIn('texto_original', data)
+                self.assertEqual(data['oraciones'], [{'id': 1, 'text': copied, 'anterior': '', 'siguiente': second}])
+                self.assertEqual(opts['schema']['properties']['paragraphs']['minItems'], 1)
+                return {'paragraphs': [{'id': 1, 'text': first}]}
+            self.assertEqual(data['texto_original'], ORIGINAL[0])
+            return {'verdict': 'ok'}
+
+        with patch.object(editorial, 'model_json', model):
+            actual = editorial.model_draft(None, args, TITLE_ES, TRANSLATED[0], ORIGINAL[0], len(TRANSLATED[0].split()), 1, 1, None)
+        self.assertEqual(actual, [DRAFTS[0]])
+        self.assertEqual(calls, ['Modelo local', 'Reescritura de oraciones', 'Revisión editorial'])
+
+    def test_rewrite_uses_ids_for_a_copied_span_across_sentence_boundary(self):
+        error = editorial.LiteralDraft(['Una oración útil. Cinco palabras para la primera. Otra agrega tres.'],
+                                       ['Cinco palabras para la primera. Otra agrega tres'])
+        args = SimpleNamespace(corrections=1, rewrite_sentences=True)
+        with patch.object(editorial, 'model_json', return_value={'paragraphs': [{'id': 3, 'text': 'Fuera de orden.'},
+                                                                               {'id': 2, 'text': 'También fuera de orden.'}]}) as model:
+            with self.assertRaisesRegex(editorial.InvalidDraft, 'identificador'):
+                editorial.rewrite_literal_sentences(None, args, error, TITLE_ES)
+        self.assertEqual([item['id'] for item in model.call_args.args[4]['oraciones']], [2, 3])
+
     def test_overlong_draft_can_drop_only_copied_sentences_and_still_goes_to_editor(self):
         calls = []
         padded = [DRAFTS[0] + ' ' + TRANSLATED[0], DRAFTS[1]]
@@ -259,6 +293,21 @@ class EditorialTest(unittest.TestCase):
         request.assert_called_once_with('/api/noticias/resumen', method='PUT', params={'url': path}, payload={
             'paragraphs': DRAFTS, 'titleEs': TITLE_ES, 'sourceWords': 80, 'translatedWords': 107, 'fingerprint': 'fingerprint',
         })
+
+    def test_readback_checks_exact_content_and_spanish_counts_before_claiming_success(self):
+        from unittest.mock import Mock
+        path = 'https://www.espn.com/nfl/story/_/id/12345678/example'
+        expected = {'status': 'ready', 'language': 'es', 'paragraphs': DRAFTS, 'titleEs': TITLE_ES,
+                    'sourceWords': 80, 'translatedWords': 107,
+                    'summaryWords': editorial.word_count(' '.join(DRAFTS)), 'summarizedAt': '2026-12-09T05:00:00Z'}
+        site = SimpleNamespace(original=Mock(return_value={'status': 'ready'}))
+        editorial.confirm_summary(site, path, expected, DRAFTS, 80, 107, TITLE_ES)
+        site.original.assert_called_once_with(path)
+        with self.assertRaisesRegex(editorial.RequestFailure, 'difiere'):
+            editorial.confirm_summary(site, path, {**expected, 'translatedWords': 80}, DRAFTS, 80, 107, TITLE_ES)
+        site.original.return_value = {'status': 'processing'}
+        with self.assertRaisesRegex(editorial.RequestFailure, 'Lectura de retorno'):
+            editorial.confirm_summary(site, path, expected, DRAFTS, 80, 107, TITLE_ES)
 
     def test_long_article_leaves_editorial_time_for_the_next_item(self):
         clock = [1000]

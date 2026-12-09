@@ -21,6 +21,26 @@ def parse_editorial(raw):
         entry = json.loads(raw)
     except ValueError:
         raise InvalidDraft('El JSON de la edición es inválido.') from None
+    return validate_entry(entry)
+
+
+def parse_editorials(raw):
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > 60_000:
+        raise InvalidDraft('El lote editorial excede el tamaño admitido.')
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise InvalidDraft('El JSON de las ediciones es inválido.') from None
+    entries = payload if isinstance(payload, list) else [payload]
+    if not 1 <= len(entries) <= 3:
+        raise InvalidDraft('Entrega de una a tres ediciones.')
+    verified = [validate_entry(entry) for entry in entries]
+    if len({entry['url'] for entry in verified}) != len(verified):
+        raise InvalidDraft('El lote repite la URL de una noticia.')
+    return verified
+
+
+def validate_entry(entry):
     if not isinstance(entry, dict) or set(entry) != FIELDS:
         raise InvalidDraft('Faltan campos de la edición o hay campos ajenos al formato.')
     url = entry['url']
@@ -95,19 +115,27 @@ def publish_editorial(site, entry):
 def main():
     try:
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
-        entry = parse_editorial(event['inputs']['editorial'])
+        entries = parse_editorials(event['inputs']['editorial'])
     except (KeyError, OSError, TypeError, ValueError, InvalidDraft):
-        print('El evento necesita el JSON de una edición con recuentos y huella verificables.', file=sys.stderr)
+        print('El evento necesita de una a tres ediciones con recuentos y huella verificables.', file=sys.stderr)
         return 1
     try:
-        count = publish_editorial(SiteAPI(JsonHTTP(45)), entry)
-        print(f'Edición publicada y confirmada por GET ({count} de {entry["translatedWords"]} palabras en español).')
-        return 0
-    except (RequestFailure, ValueError, InvalidDraft) as error:
+        site = SiteAPI(JsonHTTP(100))
+    except ValueError as error:
         print(str(error), file=sys.stderr)
-    except StopWork:
-        print('Se agotó el tiempo antes de confirmar la edición.', file=sys.stderr)
-    return 1
+        return 1
+    confirmed = 0
+    for index, entry in enumerate(entries, 1):
+        try:
+            count = publish_editorial(site, entry)
+            confirmed += 1
+            print(f'Edición {index} publicada y confirmada por GET ({count} de {entry["translatedWords"]} palabras en español).')
+        except (RequestFailure, ValueError, InvalidDraft) as error:
+            print(f'Edición {index} · {error}', file=sys.stderr)
+        except StopWork:
+            print(f'Edición {index} · Se agotó el tiempo antes de confirmarla.', file=sys.stderr)
+            break
+    return 0 if confirmed == len(entries) else 1
 
 
 if __name__ == '__main__':

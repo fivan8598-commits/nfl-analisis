@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, call
 
-from publicar_editorial import parse_editorial, publish_editorial
+from publicar_editorial import parse_editorial, parse_editorials, publish_editorial
 from redactar_noticias import InvalidDraft, RequestFailure, word_count
 
 
@@ -87,3 +87,11 @@ class EditorialPublicationTests(unittest.TestCase):
             with self.subTest(invalid=list(update)):
                 with self.assertRaises((InvalidDraft, ValueError)):
                     parse_editorial(json.dumps({**self.entry, **update}))
+
+    def test_dispatch_accepts_one_entry_or_a_small_list_of_distinct_sources(self):
+        alternative = {**self.entry, 'url': 'https://www.nfl.com/news/schedule-update'}
+        self.assertEqual(parse_editorials(json.dumps(self.entry)), [self.entry])
+        self.assertEqual(parse_editorials(json.dumps([self.entry, alternative])), [self.entry, alternative])
+        for invalid in ([], [self.entry, self.entry], [self.entry] * 4, [self.entry, {**alternative, 'original': 'extra'}]):
+            with self.assertRaises(InvalidDraft):
+                parse_editorials(json.dumps(invalid))
