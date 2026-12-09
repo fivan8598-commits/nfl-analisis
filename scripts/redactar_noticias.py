@@ -1,21 +1,3 @@
-
-.github/
-README.md
-feed-http.mjs
-feed-http.test.mjs
-refresh-lines.mjs
-refresh-lines.test.mjs
-refresh-minute.mjs
-refresh-minute.test.mjs
-refresh-news.mjs
-refresh-news.test.mjs
-refresh.mjs
-refresh.test.mjs
-scripts/
-snapshots/
-vendor/
-verify-picks.mjs
-verify-picks.test.mjs
 #!/usr/bin/env python3
 """Traduce y resume las noticias pendientes de Niftl con un modelo local."""
 import argparse
