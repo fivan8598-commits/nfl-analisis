@@ -81,6 +81,44 @@ class EditorialTest(unittest.TestCase):
             with self.assertRaisesRegex(editorial.InvalidDraft, 'pasajes literales'):
                 editorial.extract_facts(None, ARGS, request)
 
+    def test_fact_schema_caps_output_and_reports_truncation_at_the_correct_stage(self):
+        fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión', 'contexto': 'Comunicado del entrenador'}
+        request = {'texto_en_espanol': TRANSLATED[0], 'palabras_objetivo': 294}
+        with patch.object(editorial, 'model_json', return_value={'fichas': [fact]}) as model:
+            self.assertEqual(editorial.extract_facts(None, ARGS, request), [fact])
+        schema = model.call_args.kwargs['schema']['properties']['fichas']
+        self.assertEqual((schema['minItems'], schema['maxItems']), (1, 15))
+        self.assertGreater(model.call_args.args[5], 15 * 70)
+        args = SimpleNamespace(model_url=editorial.DEFAULT_MODEL, model_name='niftl', model_timeout=40)
+        http = SimpleNamespace(request=lambda *a, **kw: {'choices': [{'finish_reason': 'length', 'message': {'content': '{"fichas": ['}}]})
+        with self.assertRaisesRegex(editorial.InvalidDraft, 'Extracción de hechos.*cerrar el JSON'):
+            editorial.extract_facts(http, args, request)
+
+    def test_short_fact_based_draft_gets_targeted_nonliteral_expansion_and_review(self):
+        fact = {'sujeto': 'El receptor', 'hecho': 'Fuera por lesión', 'contexto': 'Comunicado del entrenador'}
+        first = next(editorial.draft_sentences(DRAFTS[0]))
+        calls = []
+        args = SimpleNamespace(corrections=1, draft_from_facts=True)
+
+        def model(http, args, stage, system, data, max_tokens, **opts):
+            calls.append(stage)
+            if stage == 'Extracción de hechos':
+                return {'fichas': [fact]}
+            if stage == 'Revisión editorial':
+                return {'verdict': 'ok'}
+            if data.get('borrador_para_ajustar'):
+                self.assertEqual(data['borrador_para_ajustar'], [first])
+                self.assertIn('Agrega', data['ajuste_de_longitud'])
+                self.assertNotIn('texto_en_espanol', data)
+                return {'paragraphs': [DRAFTS[0]]}
+            return {'paragraphs': [first]}
+
+        with patch.object(editorial, 'model_json', model):
+            actual = editorial.model_draft(None, args, TITLE_ES, TRANSLATED[0], ORIGINAL[0],
+                                          len(TRANSLATED[0].split()), 1, 1, None)
+        self.assertEqual(actual, [DRAFTS[0]])
+        self.assertEqual(calls, ['Extracción de hechos', 'Modelo local', 'Modelo local', 'Revisión editorial'])
+
     def test_language_queues_take_distinct_sources_and_leave_other_sites_unchanged(self):
         english = {'url': 'https://www.espn.com/nfl/story/_/id/12345678/one', 'title': TITLE}
         spanish = {'url': 'https://espndeportes.espn.com/futbol-americano/nfl/nota/_/id/12345679/uno', 'title': TITLE_ES}
