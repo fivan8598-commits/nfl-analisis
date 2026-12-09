@@ -2,6 +2,12 @@ name: Actualizar Niftl
 
 on:
   workflow_dispatch:
+    inputs:
+      destino:
+        description: Sitio que se va a revisar
+        type: choice
+        options: [tribuna, solo-nfl, ambos]
+        default: tribuna
   schedule:
     # Revisión general cada media hora, todo el año.
     - cron: '7,37 * * * *'
@@ -26,6 +32,7 @@ concurrency:
 
 jobs:
   refresh:
+    if: github.event_name == 'schedule' || inputs.destino != 'solo-nfl'
     name: Revisar fuentes públicas de Niftl
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -33,6 +40,23 @@ jobs:
       contents: read
       id-token: write
     env:
+      NIFTL_MODE: ${{ github.event_name == 'schedule' && github.event.schedule != '7,37 * * * *' && 'game-window' || 'all' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: node refresh.mjs
+
+  refresh-solo-nfl:
+    if: github.event_name == 'schedule' || inputs.destino == 'solo-nfl' || inputs.destino == 'ambos'
+    name: Revisar fuentes de Niftl solo NFL
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_TARGET: solo-nfl
       NIFTL_MODE: ${{ github.event_name == 'schedule' && github.event.schedule != '7,37 * * * *' && 'game-window' || 'all' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

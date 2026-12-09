@@ -3,6 +3,11 @@ name: Redactar resúmenes NFL de Niftl
 on:
   workflow_dispatch:
     inputs:
+      destino:
+        description: Sitio de la edición
+        type: choice
+        options: [tribuna, solo-nfl]
+        default: tribuna
       editorial:
         description: JSON de una edición en español con huella del original
         type: string
@@ -18,13 +23,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     concurrency:
-      group: niftl-news-editorial
+      group: ${{ inputs.destino == 'solo-nfl' && 'niftl-news-editorial-solo-nfl' || 'niftl-news-editorial' }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
-      NIFTL_URL: https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site
+      NIFTL_URL: ${{ inputs.destino == 'solo-nfl' && 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site' || 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -39,14 +44,18 @@ jobs:
     if: github.event_name == 'schedule' || inputs.editorial == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        sitio: ${{ fromJSON(github.event_name == 'schedule' && '["tribuna","solo-nfl"]' || (inputs.destino == 'solo-nfl' && '["solo-nfl"]' || '["tribuna"]')) }}
     concurrency:
-      group: niftl-news-summaries
+      group: ${{ matrix.sitio == 'solo-nfl' && 'niftl-news-summaries-solo-nfl' || 'niftl-news-summaries' }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
-      NIFTL_URL: https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site
+      NIFTL_URL: ${{ matrix.sitio == 'solo-nfl' && 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site' || 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site' }}
       LLAMA_VERSION: b12732
       LLAMA_SHA256: bf402879b3c22200f758adc64de3a457c2cb57d179ba1bfe2d66143fb23cb897
       # Derivado Apache-2.0 de Qwen/Qwen3-4B-Instruct-2507, cuantizado por Unsloth.

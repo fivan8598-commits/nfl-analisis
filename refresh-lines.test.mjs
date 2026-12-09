@@ -17,6 +17,22 @@ const boardFor=game=>({gameId:game.id,kickoff:game.kickoff,asOf,url:espnPropUrl(
   over:{book:'DraftKings',odds:105},under:null,url:espnPropUrl(game),asOf,source:'ESPN',timeLabel:'consultado',
 }]});
 
+test('una consulta de mercado abastece ambos destinos aunque el sitio nuevo falle',async()=>{
+  const game=fixture(),calls=[];
+  let reads=0;
+  const result=await refreshLines({clock:()=>now,discover:async()=>({games:[game],reviews:3,requested:3}),saved:async()=>null,
+    collect:async item=>{reads++;return boardFor(item);},
+    writers:{
+      tribuna:async boards=>{calls.push(['tribuna',boards]);return {status:200,ok:true,accepted:1,stored:1};},
+      'solo-nfl':async boards=>{calls.push(['solo-nfl',boards]);throw new Error('fallo de transporte simulado');},
+    },
+  });
+  assert.equal(reads,1);
+  assert.deepEqual(calls,[['tribuna',[boardFor(game)]],['solo-nfl',[boardFor(game)]]]);
+  assert.deepEqual(result.uploads.map(row=>[row.target,row.status,row.ok]),[['tribuna',200,true],['solo-nfl',null,false]]);
+  assert.equal(result.reason,'publish-failed');
+});
+
 test('consulta días individuales y conserva el evento nocturno dentro de 48 horas UTC',async()=>{
   const game=fixture();
   const late={...fixture('401873999','2026-12-08T01:15:00Z'),away:'WSH',home:'JAC'};

@@ -2,6 +2,12 @@ name: Actualizar noticias de Niftl
 
 on:
   workflow_dispatch:
+    inputs:
+      destino:
+        description: Sitio que se va a revisar
+        type: choice
+        options: [tribuna, solo-nfl, ambos]
+        default: tribuna
   schedule:
     - cron: '4-59/5 * * * *'
 
@@ -12,6 +18,7 @@ concurrency:
 
 jobs:
   noticias:
+    if: github.event_name == 'schedule' || inputs.destino != 'solo-nfl'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -24,6 +31,23 @@ jobs:
       - name: Consultar y verificar el corte público
         run: node refresh-news.mjs
 
+  noticias-solo-nfl:
+    if: github.event_name == 'schedule' || inputs.destino == 'solo-nfl' || inputs.destino == 'ambos'
+    name: Verificar noticias de Niftl solo NFL
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_TARGET: solo-nfl
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Consultar y verificar el corte de noticias
+        run: node refresh-news.mjs
+
   lineas:
     name: Preparar líneas públicas de Niftl
     runs-on: ubuntu-latest
@@ -31,9 +55,28 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      NIFTL_TARGETS: ${{ (github.event_name == 'schedule' || inputs.destino == 'ambos') && 'tribuna,solo-nfl' || inputs.destino || 'tribuna' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Consultar mercados y entregar tableros verificados
         run: node refresh-lines.mjs
+
+  picks-solo-nfl:
+    if: github.event_name == 'schedule' || inputs.destino == 'solo-nfl' || inputs.destino == 'ambos'
+    name: Revisar y comprobar picks de Niftl solo NFL
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NIFTL_TARGET: solo-nfl
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Revisar picks y confirmar el informe de producción
+        run: node verify-picks.mjs

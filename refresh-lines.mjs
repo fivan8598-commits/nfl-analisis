@@ -128,7 +128,7 @@ function publicTransport(transport) {
   return {request,results};
 }
 
-export async function refreshLines({transport=fetch,clock=Date.now,write=createBoardWriter(),dryRun=false,
+export async function refreshLines({transport=fetch,clock=Date.now,write,writers,dryRun=false,
   discover=upcomingFixtures,collect=consultarLineas,saved=readSnapshot}={}) {
   const started=clock();
   const timing=publicTransport(transport);
@@ -158,18 +158,21 @@ export async function refreshLines({transport=fetch,clock=Date.now,write=createB
     return {ok:true,...counts,reason:dryRun?'dry-run':!games.length?'no-games':'no-offers',
       planned:batches.map(batch=>({boards:batch.length,bytes:payloadBytes(batch)}))};
   }
+  const destinations=writers?Object.entries(writers):[[null,write||createBoardWriter()]];
   for (const batch of batches) {
     const available=batch.map(board=>checkedBoard(games.find(game=>game.id===board.gameId),board,clock())).filter(Boolean);
     if (!available.length) continue;
     const bytes=payloadBytes(available);
-    try {
-      const reply=await write(available);
-      uploads.push({boards:available.length,bytes,...reply});
-    } catch {
-      uploads.push({boards:available.length,bytes,ok:false,status:null});
-    }
+    const results=await Promise.all(destinations.map(async([target,send])=>{
+      const metrics={...(target?{target}:{}),boards:available.length,bytes};
+      try {return {...metrics,...await send(available)};}
+      catch {return {...metrics,ok:false,status:null};}
+    }));
+    uploads.push(...results);
   }
-  const ok=uploads.length>0&&uploads.every(entry=>entry.ok&&!entry.invalid&&!entry.retry&&!entry.rejected&&entry.accepted!==0);
+  const accepted=entry=>entry.ok&&!entry.invalid&&!entry.retry&&!entry.rejected&&entry.accepted!==0;
+  const ok=uploads.length>0&&destinations.every(([target])=>uploads.some(entry=>(entry.target??null)===target))
+    &&uploads.every(accepted);
   return {ok,...counts,reason:ok?'published':uploads.length?'publish-failed':'expired'};
 }
 
@@ -182,7 +185,7 @@ function report(result) {
     const totals=Object.entries({aceptados:item.accepted,guardados:item.stored,sin_cambios:item.ignored,
       inválidos:item.invalid,reintentos:item.retry,rechazados:item.rejected,encolados:item.queued})
       .filter(([,count])=>Number.isInteger(count)).map(([label,count])=>` · ${count} ${label.replaceAll('_',' ')}`).join('');
-    console.log(`POST de líneas: ${item.status??'sin respuesta HTTP'} · ${item.boards} tableros · ${item.bytes} bytes${totals}.`);
+    console.log(`POST de líneas: ${item.target?item.target+' · ':''}${item.status??'sin respuesta HTTP'} · ${item.boards} tableros · ${item.bytes} bytes${totals}.`);
   }
   if (result.reason==='no-offers') console.log('Sin ofertas verificables. Se conserva el último corte del sitio.');
   if (result.reason==='dry-run') console.log('Validación local. Lotes calculados: '+JSON.stringify(result.planned)+'. POST omitido.');
@@ -193,7 +196,9 @@ function report(result) {
 
 if (process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
-    const result=await refreshLines({dryRun:process.argv.includes('--dry-run')});
+    const targets=Array.from(new Set((process.env.NIFTL_TARGETS||process.env.NIFTL_TARGET||'tribuna').split(',')));
+    const writers=Object.fromEntries(targets.map(target=>[target,createBoardWriter({env:{...process.env,NIFTL_TARGET:target}})]));
+    const result=await refreshLines({writers,dryRun:process.argv.includes('--dry-run')});
     report(result);
     if (!result.ok) process.exitCode=1;
   } catch {

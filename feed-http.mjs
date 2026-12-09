@@ -1,10 +1,19 @@
-const SITE = 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site';
+const sites = Object.freeze({
+  tribuna: 'https://campo-nfl-tribuna.lissomegardenia2.chatgpt.site',
+  'solo-nfl': 'https://niftl-solo-nfl.lissomegardenia2.chatgpt.site',
+});
 const AUDIENCE = 'niftl-feed-refresh';
 const FEEDS = new Set(['cartelera', 'disponibilidad', 'reportes', 'resultados', 'noticias', 'profundidad']);
 export const nflTeams='ARI ATL BAL BUF CAR CHI CIN CLE DAL DEN DET GB HOU IND JAX KC LAC LAR LV MIA MIN NE NO NYG NYJ PHI PIT SEA SF TB TEN WAS'.split(' ');
 const REFRESH_MARGIN = 30_000;
 export const MAX_BOARD_BATCH_BYTES = 500_000;
 export const MAX_BOARD_BATCH_ITEMS = 4;
+
+function siteOrigin(options) {
+  const target = (options?.env ?? process.env).NIFTL_TARGET ?? 'tribuna';
+  if (!Object.hasOwn(sites, target)) throw new Error('Destino de Niftl desconocido.');
+  return sites[target];
+}
 
 function expiry(value) {
   if (typeof value !== 'string' || value.length > 16_000 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return 0;
@@ -74,12 +83,13 @@ function createSiteRequest({env = process.env, transport = fetch, clock = Date.n
     return pending;
   }
 
-  return async function requestSite(url, {timeout, noCache, body} = {}) {
+  return async function requestSite(url, {timeout, noCache, body, method = body === undefined ? 'GET' : 'POST'} = {}) {
     function send(credential) {
-      if (body === undefined) return get(transport, url, credential, timeout, noCache);
+      if (method === 'GET') return get(transport, url, credential, timeout, noCache);
+      const headers = {Accept:'application/json', Authorization:'Bearer ' + credential};
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
       return transport(url, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout), body,
-        headers: {Accept: 'application/json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential},
+        method, redirect:'error', signal:AbortSignal.timeout(timeout), body, headers,
       });
     }
     const credential = await bearer();
@@ -91,10 +101,11 @@ function createSiteRequest({env = process.env, transport = fetch, clock = Date.n
 }
 
 export function createFeedReader(options) {
+  const origin = siteOrigin(options);
   const requestSite = createSiteRequest(options);
   return async function readFeed(name, {timeout = 6_000, noCache = false, team} = {}) {
     if (!FEEDS.has(name)) throw new Error('Fuente de Niftl desconocida.');
-    const url = new URL('/api/' + name, SITE);
+    const url = new URL('/api/' + name, origin);
     if (name==='profundidad') {
       if (!nflTeams.includes(team)) throw new Error('Club de Niftl desconocido.');
       url.searchParams.set('team',team);
@@ -110,7 +121,7 @@ export function createFeedReader(options) {
 
 export function createBoardWriter(options) {
   const requestSite = createSiteRequest(options);
-  const url = new URL('/api/interno/lineas', SITE);
+  const url = new URL('/api/interno/lineas', siteOrigin(options));
   return async function writeBoards(boards, {timeout = 12_000} = {}) {
     if (!Array.isArray(boards) || !boards.length || boards.length > MAX_BOARD_BATCH_ITEMS) {
       throw new RangeError('El lote debe contener de uno a cuatro tableros.');
@@ -127,6 +138,25 @@ export function createBoardWriter(options) {
     }
     const counts = Object.fromEntries(['accepted','stored','ignored','invalid','retry','queued','rejected'].flatMap(key =>
       Number.isSafeInteger(reply?.[key]) && reply[key] >= 0 ? [[key, reply[key]]] : []));
-    return {status: response.status, ok: response.ok, ...counts};
+    return {status: response.status, ok: response.ok && Boolean(reply) && Object.keys(counts).length > 0, ...counts};
+  };
+}
+
+export function createPicksReporter(options) {
+  const origin = siteOrigin(options);
+  if (origin !== sites['solo-nfl']) throw new Error('La revisión de picks requiere el destino solo NFL.');
+  const requestSite = createSiteRequest(options);
+  async function pickRequest(path, method, timeout) {
+    const reply=await requestSite(new URL(path,origin),{method,timeout,noCache:true});
+    const status=reply.status;
+    if (status !== 200 || !/^application\/json(?:\s*;|\s*$)/i.test(reply.headers.get('Content-Type')||'')) {
+      await reply.body?.cancel();
+      return {status,body:null};
+    }
+    return {status,body:await json(reply,100_000)};
+  }
+  return {
+    review:()=>pickRequest('/api/interno/revisar-picks','POST',90_000),
+    status:()=>pickRequest('/api/interno/estado-picks','GET',12_000),
   };
 }
